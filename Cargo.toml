@@ -16,6 +16,10 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ binary-e
 pkg-fmt = "bin"
 
 [dependencies]
+usage-rs = { version = "7.7", features = ["completions"] }
+
+[dev-dependencies]
+usage-rs = { version = "7.7", features = ["test", "completions"] }
 
 [lints.rust]
 unsafe_code = "warn"

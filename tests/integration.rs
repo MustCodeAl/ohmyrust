@@ -3634,3 +3634,60 @@ fn clean_analyze_reports_stale_dep_info_without_removing_files() {
     assert!(!run(&["--apply"]).status.success());
     assert!(deps.join("libdemo_util-abc.rlib").exists());
 }
+
+#[test]
+fn binary_cli_completions_usage_spec_help_and_version_work() {
+    let bin = ohmyrust_bin();
+    let committed_kdl = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("completions/ohmyrust.usage.kdl"),
+    )
+    .expect("read committed completions/ohmyrust.usage.kdl");
+
+    for args in [&["usage-spec"][..], &["spec"][..], &["__usage_spec__"][..]] {
+        let out = Command::new(&bin)
+            .args(args)
+            .output()
+            .expect("run usage-spec");
+        assert!(out.status.success(), "{args:?} failed: {out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf8 spec");
+        assert_eq!(stdout, committed_kdl, "{args:?} drifted from committed KDL");
+    }
+
+    for (shell, marker) in [
+        ("bash", "_ohmyrust"),
+        ("zsh", "#compdef ohmyrust"),
+        ("fish", "ohmyrust"),
+        ("powershell", "ohmyrust"),
+        ("pwsh", "ohmyrust"),
+        ("elvish", "ohmyrust"),
+    ] {
+        let out = Command::new(&bin)
+            .args(["completions", shell])
+            .output()
+            .expect("run completions");
+        assert!(out.status.success(), "completions {shell} failed: {out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf8 completions");
+        assert!(
+            stdout.contains(marker),
+            "completions {shell} missing {marker}: {stdout}"
+        );
+    }
+
+    for args in [&["-v"][..], &["--version"][..], &["version"][..]] {
+        let out = Command::new(&bin).args(args).output().expect("run version");
+        assert!(out.status.success(), "{args:?} failed: {out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf8 version");
+        assert!(stdout.contains("ohmyrust v"), "{args:?}: {stdout}");
+    }
+
+    for args in [
+        &["help"][..],
+        &["help", "audit"][..],
+        &["mcp", "--help"][..],
+    ] {
+        let out = Command::new(&bin).args(args).output().expect("run help");
+        assert!(out.status.success(), "{args:?} failed: {out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf8 help");
+        assert!(stdout.contains("Usage: ohmyrust"), "{args:?}: {stdout}");
+    }
+}

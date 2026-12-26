@@ -1,3 +1,12 @@
+pub mod args;
+mod args_commands;
+mod dispatch;
+#[cfg(test)]
+mod usage_tests;
+
+pub use self::args::{OhMyRustCli, OhMyRustCommand, ShellArg};
+pub use self::dispatch::{dispatch, dispatch_subcommand};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     Human,
@@ -23,7 +32,7 @@ pub enum OverwriteMode {
     Force,
 }
 
-/// Zero-dependency CLI argument cursor supporting `--flag val` and `--flag=val`.
+/// CLI argument cursor supporting `--flag val` and `--flag=val`.
 #[derive(Debug)]
 pub struct ArgCursor<'a> {
     args: &'a [String],
@@ -62,64 +71,40 @@ impl<'a> ArgCursor<'a> {
     }
 }
 
-/// Parses one named option without swallowing a following flag as its value.
-pub(crate) fn required_value<'a>(
-    cur: &mut ArgCursor<'a>,
-    arg: &'a str,
-    flag: &str,
-) -> Result<Option<&'a str>, String> {
-    let value = if arg == flag {
-        cur.take_optional_positional()
-    } else if let Some(value) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
-        Some(value)
-    } else {
-        return Ok(None);
-    };
-    value
-        .filter(|s| !s.is_empty())
-        .map(Some)
-        .ok_or_else(|| format!("{flag} requires a value"))
-}
-
-pub(crate) fn case_command_output(
-    args: &[String],
-    help: &str,
-    run: impl FnOnce(&[String]) -> Result<(crate::json::JsonValue, String, i32), String>,
+pub(crate) fn emit_case_output(
+    mode: OutputMode,
+    result: Result<(crate::json::JsonValue, String, i32), String>,
 ) -> i32 {
     use crate::fs_util::{sanitize_terminal_text, write_stdout_line};
     use crate::json::JsonValue;
 
-    let json = args.iter().any(|a| a == "--json");
-    let result = if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        Ok((
-            JsonValue::from_pairs(vec![("usage", JsonValue::String(help.to_owned()))]),
-            help.to_owned(),
-            0,
-        ))
-    } else {
-        run(args)
-    };
     match result {
         Ok((value, text, code)) => {
-            if json {
-                write_stdout_line(&value.to_pretty_string());
-            } else {
-                write_stdout_line(&sanitize_terminal_text(&text));
+            match mode {
+                OutputMode::Json => {
+                    write_stdout_line(&value.to_pretty_string());
+                }
+                OutputMode::Human => {
+                    write_stdout_line(&sanitize_terminal_text(&text));
+                }
             }
             code
         }
         Err(error) => {
-            if json {
-                write_stdout_line(
-                    &JsonValue::from_pairs(vec![
-                        ("status", JsonValue::String("error".to_owned())),
-                        ("exit_code", JsonValue::Integer(2)),
-                        ("error", JsonValue::String(error)),
-                    ])
-                    .to_pretty_string(),
-                );
-            } else {
-                eprintln!("Error: {}", sanitize_terminal_text(&error));
+            match mode {
+                OutputMode::Json => {
+                    write_stdout_line(
+                        &JsonValue::from_pairs(vec![
+                            ("status", JsonValue::String("error".to_owned())),
+                            ("exit_code", JsonValue::Integer(2)),
+                            ("error", JsonValue::String(error)),
+                        ])
+                        .to_pretty_string(),
+                    );
+                }
+                OutputMode::Human => {
+                    eprintln!("Error: {}", sanitize_terminal_text(&error));
+                }
             }
             2
         }
@@ -157,56 +142,16 @@ pub fn push_csv(target: &mut Vec<String>, csv: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArgCursor, case_command_output, push_csv, required_value};
+    use super::{ArgCursor, OutputMode, emit_case_output, push_csv};
     use crate::json::JsonValue;
 
     #[test]
-    fn required_value_parses_nonempty_values_without_consuming_the_next_flag() {
-        for (input, expected) in [
-            (&["--cwd", "project", "--json"][..], Ok(Some("project"))),
-            (&["--cwd=project", "--json"][..], Ok(Some("project"))),
-            (&["--cwd=", "--json"][..], Err("--cwd requires a value")),
-            (&["--cwd", "--json"][..], Err("--cwd requires a value")),
-            (&["--cwd-extra=project", "--json"][..], Ok(None)),
-        ] {
-            let args: Vec<_> = input.iter().map(|arg| (*arg).to_owned()).collect();
-            let mut cur = ArgCursor::new(&args);
-            let arg = cur.next_arg().expect("test case includes an option");
-            assert_eq!(
-                required_value(&mut cur, arg, "--cwd"),
-                expected.map_err(str::to_owned)
-            );
-            assert_eq!(cur.next_arg(), Some("--json"));
-        }
-
-        let mut cur = ArgCursor::new(&[]);
-        assert_eq!(
-            required_value(&mut cur, "--cwd", "--cwd"),
-            Err("--cwd requires a value".to_owned())
-        );
-    }
-
-    #[test]
-    fn case_command_help_skips_the_handler() {
-        for input in [&["-h"][..], &["--json", "--help"][..]] {
-            let args: Vec<_> = input.iter().map(|arg| (*arg).to_owned()).collect();
-            let status = case_command_output(&args, "Usage: example", |_| {
-                Err("help unexpectedly ran the handler".to_owned())
-            });
-            assert_eq!(status, 0);
-        }
-    }
-
-    #[test]
-    fn case_command_output_preserves_handler_status_and_maps_errors() {
-        for args in [Vec::new(), vec!["--json".to_owned()]] {
-            let success = case_command_output(&args, "Usage: example", |received| {
-                assert_eq!(received, args);
-                Ok((JsonValue::Null, "example result".to_owned(), 7))
-            });
+    fn emit_case_output_preserves_handler_status_and_maps_errors() {
+        for mode in [OutputMode::Human, OutputMode::Json] {
+            let success =
+                emit_case_output(mode, Ok((JsonValue::Null, "example result".to_owned(), 7)));
             assert_eq!(success, 7);
-            let error =
-                case_command_output(&args, "Usage: example", |_| Err("example error".to_owned()));
+            let error = emit_case_output(mode, Err("example error".to_owned()));
             assert_eq!(error, 2);
         }
     }

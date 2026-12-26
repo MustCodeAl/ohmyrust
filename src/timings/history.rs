@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{cargo_timing_dir, diff, find_latest_timing_html};
-use crate::cli::{ArgCursor, required_value};
 use crate::fs_util::{resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
 
@@ -260,39 +259,27 @@ fn trend(cwd: &Path, limit: usize) -> Result<(JsonValue, String), String> {
     Ok((JsonValue::Array(rows), text))
 }
 
-pub(super) fn run(args: &[String]) -> Result<(JsonValue, String, i32), String> {
-    let mut cur = ArgCursor::new(args);
-    let mut record_mode = false;
-    let mut trend_mode = false;
-    let mut cwd = None;
-    let mut limit = 20_usize;
-    let mut limit_set = false;
-    while let Some(arg) = cur.next_arg() {
-        if arg == "--json" || arg == "-h" || arg == "--help" {
-            continue;
-        } else if arg == "--record" {
-            record_mode = true;
-        } else if arg == "--trend" {
-            trend_mode = true;
-        } else if let Some(value) = required_value(&mut cur, arg, "--cwd")? {
-            cwd = Some(PathBuf::from(value));
-        } else if let Some(value) = required_value(&mut cur, arg, "--limit")? {
-            limit = value
-                .parse::<usize>()
-                .ok()
-                .filter(|value| *value > 0)
-                .ok_or("--limit must be a positive integer")?;
-            limit_set = true;
-        } else {
-            return Err(format!("Unexpected argument '{arg}'"));
-        }
-    }
-    if record_mode == trend_mode {
-        return Err("Choose exactly one of --record or --trend".to_owned());
-    }
-    let cwd = resolve_cwd(cwd.as_deref());
-    if record_mode {
-        if limit_set {
+pub(super) enum HistoryAction {
+    Record,
+    Trend,
+}
+
+pub(super) fn run_parsed(
+    cwd: Option<&Path>,
+    action: HistoryAction,
+    limit_raw: Option<&str>,
+) -> Result<(JsonValue, String, i32), String> {
+    let limit = match limit_raw {
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or("--limit must be a positive integer")?,
+        None => 20_usize,
+    };
+    let cwd = resolve_cwd(cwd);
+    if matches!(action, HistoryAction::Record) {
+        if limit_raw.is_some() {
             return Err("--limit can only be used with --trend".to_owned());
         }
         let (entry, report) = record(&cwd)?;

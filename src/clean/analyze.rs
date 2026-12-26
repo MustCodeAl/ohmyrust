@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::cli::{ArgCursor, required_value};
 use crate::deps::locked_versions;
 use crate::fs_util::resolve_cwd;
 use crate::json::JsonValue;
@@ -280,26 +279,19 @@ fn analyze(cwd: &Path, top: usize) -> Result<(JsonValue, String), String> {
     Ok((value, text))
 }
 
-pub(super) fn run(args: &[String]) -> Result<(JsonValue, String, i32), String> {
-    let mut cur = ArgCursor::new(args);
-    let mut cwd = None;
-    let mut top = 20_usize;
-    while let Some(arg) = cur.next_arg() {
-        if matches!(arg, "--analyze" | "--json" | "-h" | "--help") {
-            continue;
-        } else if let Some(value) = required_value(&mut cur, arg, "--cwd")? {
-            cwd = Some(PathBuf::from(value));
-        } else if let Some(value) = required_value(&mut cur, arg, "--top")? {
-            top = value
-                .parse::<usize>()
-                .ok()
-                .filter(|count| (1..=1000).contains(count))
-                .ok_or("--top must be between 1 and 1000")?;
-        } else {
-            return Err(format!("Unexpected argument '{arg}' with --analyze"));
-        }
-    }
-    let cwd = resolve_cwd(cwd.as_deref());
+pub(super) fn run_parsed(
+    cwd: Option<&Path>,
+    top_raw: Option<&str>,
+) -> Result<(JsonValue, String, i32), String> {
+    let top = match top_raw {
+        Some(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|count| (1..=1000).contains(count))
+            .ok_or("--top must be between 1 and 1000")?,
+        None => 20_usize,
+    };
+    let cwd = resolve_cwd(cwd);
     let (value, text) = analyze(&cwd, top)?;
     Ok((value, text, 0))
 }

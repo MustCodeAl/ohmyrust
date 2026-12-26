@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cli::{ArgCursor, OutputMode, cli_error, required_value};
+use crate::cli::args::PortArgs;
+use crate::cli::{OutputMode, dispatch_subcommand};
 use crate::fs_util::resolve_cwd;
 use crate::json::JsonValue;
 
@@ -360,32 +361,18 @@ impl PortReport {
     }
 }
 
-const USAGE: &str = "Usage: ohmyrust port [--cwd <dir>] [--json]";
-
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd_arg: Option<PathBuf> = None;
-    let mut mode = OutputMode::Human;
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!("{USAGE}");
-            return 0;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else {
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    cwd_arg = Some(PathBuf::from(val));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
-            }
-            return cli_error(mode, &format!("Unexpected argument '{arg}'"));
-        }
-    }
+    dispatch_subcommand("port", args)
+}
 
-    let report = analyze_port(cwd_arg.as_deref());
+pub(crate) fn run_parsed(args: PortArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+
+    let report = analyze_port(args.cwd.as_deref());
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
         OutputMode::Human => {

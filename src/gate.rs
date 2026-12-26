@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audit::{AuditOptions, Severity, run_audit};
-use crate::cli::{ArgCursor, OutputMode, StrictMode, push_csv, required_value};
+use crate::cli::args::GateArgs;
+use crate::cli::{OutputMode, StrictMode, dispatch_subcommand};
 use crate::fs_util::{
     probe_command, resolve_cwd, run_command_with_timeout, sanitize_terminal_text, tail_chars,
     write_stdout_line,
@@ -616,88 +617,56 @@ impl GateReport {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd = resolve_cwd(None);
-    let mut mode = OutputMode::Human;
-    let mut strict = StrictMode::Normal;
-    let mut timeout_secs: Option<u64> = None;
-    let mut skip = Vec::new();
-    let mut fail_fast = false;
-    let mut verify_unsafe = false;
-    let mut receipt_path: Option<PathBuf> = None;
+    dispatch_subcommand("gate", args)
+}
 
-    let mut cur = ArgCursor::new(args);
+pub(crate) fn run_parsed(args: GateArgs) -> i32 {
+    let cwd = resolve_cwd(args.cwd.as_deref());
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let strict = if args.strict {
+        StrictMode::Strict
+    } else {
+        StrictMode::Normal
+    };
+    let fail_fast = args.fail_fast;
+    let verify_unsafe = args.verify_unsafe;
+    let skip: Vec<String> = args
+        .skip
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let mut cli_err: Option<String> = None;
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!(
-                "Usage: ohmyrust gate [--cwd <dir>] [--strict] [--timeout <secs>] [--skip <steps>] [--fail-fast] [--verify-unsafe] [--receipt [path]] [--json]"
-            );
-            return 0;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if arg == "--strict" {
-            strict = StrictMode::Strict;
-        } else if arg == "--fail-fast" {
-            fail_fast = true;
-        } else if arg == "--verify-unsafe" {
-            verify_unsafe = true;
-        } else if arg == "--receipt" {
-            let val = cur
-                .take_optional_positional()
-                .unwrap_or(".ohmyrust/receipt.json");
-            receipt_path = Some(PathBuf::from(val));
-        } else if let Some(val) = arg.strip_prefix("--receipt=") {
-            if val.is_empty() {
-                cli_err = Some("--receipt requires a non-empty path".to_owned());
-                break;
-            }
-            receipt_path = Some(PathBuf::from(val));
-        } else {
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    cwd = resolve_cwd(Some(Path::new(val)));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--timeout") {
-                Ok(Some(val)) => {
-                    let Ok(sec) = val.parse::<u64>() else {
-                        cli_err = Some(format!("Invalid --timeout '{val}'"));
-                        break;
-                    };
-                    if sec == 0 {
-                        cli_err = Some("--timeout must be greater than 0".to_owned());
-                        break;
-                    }
-                    timeout_secs = Some(sec);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--skip") {
-                Ok(Some(val)) => {
-                    push_csv(&mut skip, val);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            cli_err = Some(format!("Unknown argument '{arg}'"));
-            break;
+    let receipt_path = match args.receipt {
+        Some(path) if path.as_os_str().is_empty() => {
+            cli_err = Some("--receipt requires a non-empty path".to_owned());
+            None
         }
-    }
+        other => other,
+    };
+    let timeout_secs = if cli_err.is_none() {
+        match args.timeout.as_deref() {
+            Some(val) => match val.parse::<u64>() {
+                Ok(0) => {
+                    cli_err = Some("--timeout must be greater than 0".to_owned());
+                    None
+                }
+                Ok(sec) => Some(sec),
+                Err(_) => {
+                    cli_err = Some(format!("Invalid --timeout '{val}'"));
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
 
     // Accept only names already recognized by the gate runner, including its audit alias.
     const SKIP_STEPS: &[&str] = &[

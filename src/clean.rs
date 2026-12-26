@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::cli::{ApplyMode, ArgCursor, OutputMode, cli_error, required_value};
+use crate::cli::args::CleanArgs;
+use crate::cli::{ApplyMode, OutputMode, cli_error, dispatch_subcommand, emit_case_output};
 use crate::fs_util::{
     dir_size_bytes, head_chars, probe_command, resolve_cwd, run_command_with_timeout,
 };
@@ -403,76 +404,55 @@ impl CleanReport {
 
 mod analyze;
 
-const USAGE: &str = "Usage: ohmyrust clean [--cwd <dir>] [--min-mb <n>] [--older-than <days>] [--doc] [--release] [--all-targets] [--dry-run|--apply] [--json]
-       ohmyrust clean --analyze [--cwd <dir>] [--top <N>] [--json]";
-
 pub fn run_cli(args: &[String]) -> i32 {
-    if args.iter().any(|arg| arg == "--analyze") {
-        return crate::cli::case_command_output(args, USAGE, analyze::run);
+    dispatch_subcommand("clean", args)
+}
+
+pub(crate) fn run_parsed(args: CleanArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    if args.analyze {
+        return emit_case_output(
+            mode,
+            analyze::run_parsed(args.cwd.as_deref(), args.top.as_deref()),
+        );
     }
-    let mut opts = CleanOptions::default();
-    let mut mode = OutputMode::Human;
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!("{USAGE}");
-            return 0;
-        } else if arg == "--apply" {
-            opts.apply = ApplyMode::Apply;
-        } else if arg == "--dry-run" {
-            opts.apply = ApplyMode::DryRun;
-        } else if arg == "--doc" {
-            opts.doc = true;
-        } else if arg == "--release" {
-            opts.release = true;
-        } else if arg == "--all-targets" {
-            opts.all_targets = true;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
+
+    let mut opts = CleanOptions {
+        cwd: args.cwd,
+        apply: if args.apply {
+            ApplyMode::Apply
         } else {
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    opts.cwd = Some(PathBuf::from(val));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
+            ApplyMode::DryRun
+        },
+        doc: args.doc,
+        release: args.release,
+        all_targets: args.all_targets,
+        ..CleanOptions::default()
+    };
+    if let Some(val) = args.min_mb.as_deref() {
+        match val.parse::<f64>() {
+            Ok(v) if v.is_finite() && v >= 0.0 => opts.min_mb = v,
+            _ => {
+                return cli_error(
+                    mode,
+                    &format!("--min-mb requires a non-negative number, got '{val}'"),
+                );
             }
-            match required_value(&mut cur, arg, "--min-mb") {
-                Ok(Some(val)) => match val.parse::<f64>() {
-                    Ok(v) if v.is_finite() && v >= 0.0 => {
-                        opts.min_mb = v;
-                        continue;
-                    }
-                    _ => {
-                        return cli_error(
-                            mode,
-                            &format!("--min-mb requires a non-negative number, got '{val}'"),
-                        );
-                    }
-                },
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
+        }
+    }
+    if let Some(val) = args.older_than.as_deref() {
+        match val.parse::<u64>() {
+            Ok(days) => opts.older_than_days = Some(days),
+            Err(_) => {
+                return cli_error(
+                    mode,
+                    &format!("--older-than requires a non-negative integer days, got '{val}'"),
+                );
             }
-            match required_value(&mut cur, arg, "--older-than") {
-                Ok(Some(val)) => match val.parse::<u64>() {
-                    Ok(days) => {
-                        opts.older_than_days = Some(days);
-                        continue;
-                    }
-                    Err(_) => {
-                        return cli_error(
-                            mode,
-                            &format!(
-                                "--older-than requires a non-negative integer days, got '{val}'"
-                            ),
-                        );
-                    }
-                },
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
-            }
-            return cli_error(mode, &format!("Unexpected argument '{arg}'"));
         }
     }
 

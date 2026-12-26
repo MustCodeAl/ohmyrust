@@ -6,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::audit::{AuditOptions, AuditReport, RULES, run_audit};
 use crate::audit_scope::{Scope, classify_path};
 use crate::audit_strip::has_hardcoded_secret;
-use crate::cli::{ArgCursor, StrictMode, case_command_output, required_value};
+use crate::cli::args::InvestigateArgs;
+use crate::cli::{OutputMode, StrictMode, dispatch_subcommand, emit_case_output};
 use crate::fs_util::{atomic_write, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
 use crate::prescribe::recipe;
@@ -415,69 +416,63 @@ pub(crate) fn read_json(path: &Path) -> Result<JsonValue, String> {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    case_command_output(
-        args,
-        "Usage: ohmyrust investigate [--cwd DIR] [--rule R] [--finding CASE_ID] [--scope production|all] [--context N] [--save] [--output PATH] [--json]",
-        |args| {
-            let mut opts = InvestigationOptions {
-                cwd: PathBuf::from("."),
-                rule: None,
-                finding: None,
-                scope: ScopeFilter::default(),
-                context: DEFAULT_CONTEXT,
-                save: false,
-                output: None,
-            };
-            let mut cur = ArgCursor::new(args);
-            while let Some(arg) = cur.next_arg() {
-                if let Some(v) = required_value(&mut cur, arg, "--cwd")? {
-                    opts.cwd = v.into();
-                } else if let Some(v) = required_value(&mut cur, arg, "--rule")? {
-                    opts.rule = Some(v.to_owned());
-                } else if let Some(v) = required_value(&mut cur, arg, "--finding")? {
-                    opts.finding = Some(v.to_owned());
-                } else if let Some(v) = required_value(&mut cur, arg, "--scope")? {
-                    opts.scope = ScopeFilter::parse(v)?;
-                } else if let Some(v) = required_value(&mut cur, arg, "--context")? {
-                    opts.context = v
-                        .parse()
-                        .map_err(|_| "context must be a non-negative integer".to_owned())?;
-                } else if arg == "--save" {
-                    opts.save = true;
-                } else if let Some(v) = required_value(&mut cur, arg, "--output")? {
-                    opts.output = Some(v.to_owned());
-                } else if arg != "--json" {
-                    return Err(format!("Unknown investigate option: {arg}"));
-                }
-            }
-            let report = run_investigate(&opts)?;
-            let mut lines = vec![format!(
-                "ohmyrust investigate — {} case(s)",
-                report.cases.len()
-            )];
-            for case in &report.cases {
-                lines.push(format!(
-                    "  {} [{} / {}] {}:{:?} — {}",
-                    case.id,
-                    case.rule,
-                    case.scope.as_str(),
-                    case.file,
-                    case.lines,
-                    case.message
-                ));
-                let hints = recipe(&case.rule);
-                lines.extend(hints.questions.iter().map(|q| format!("    ? {q}")));
-                lines.extend(
-                    case.evidence
-                        .iter()
-                        .map(|e| format!("    {:>5} | {}", e.line, e.excerpt)),
-                );
-            }
-            if opts.save {
-                let dest = opts.output.as_deref().unwrap_or(CASES_PATH);
-                lines.push(format!("Saved {dest}"));
-            }
-            Ok((report.to_json(), lines.join("\n"), 0))
-        },
-    )
+    dispatch_subcommand("investigate", args)
+}
+
+pub(crate) fn run_parsed(args: InvestigateArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let result = (|| {
+        let scope = match args.scope.as_deref() {
+            Some(v) => ScopeFilter::parse(v)?,
+            None => ScopeFilter::default(),
+        };
+        let context = match args.context.as_deref() {
+            Some(v) => v
+                .parse()
+                .map_err(|_| "context must be a non-negative integer".to_owned())?,
+            None => DEFAULT_CONTEXT,
+        };
+        let opts = InvestigationOptions {
+            cwd: args.cwd.unwrap_or_else(|| PathBuf::from(".")),
+            rule: args.rule,
+            finding: args.finding,
+            scope,
+            context,
+            save: args.save,
+            output: args.output,
+        };
+        let report = run_investigate(&opts)?;
+        let mut lines = vec![format!(
+            "ohmyrust investigate — {} case(s)",
+            report.cases.len()
+        )];
+        for case in &report.cases {
+            lines.push(format!(
+                "  {} [{} / {}] {}:{:?} — {}",
+                case.id,
+                case.rule,
+                case.scope.as_str(),
+                case.file,
+                case.lines,
+                case.message
+            ));
+            let hints = recipe(&case.rule);
+            lines.extend(hints.questions.iter().map(|q| format!("    ? {q}")));
+            lines.extend(
+                case.evidence
+                    .iter()
+                    .map(|e| format!("    {:>5} | {}", e.line, e.excerpt)),
+            );
+        }
+        if opts.save {
+            let dest = opts.output.as_deref().unwrap_or(CASES_PATH);
+            lines.push(format!("Saved {dest}"));
+        }
+        Ok((report.to_json(), lines.join("\n"), 0))
+    })();
+    emit_case_output(mode, result)
 }

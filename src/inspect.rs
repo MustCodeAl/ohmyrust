@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::cli::{ArgCursor, required_value};
+use crate::cli::args::InspectArgs;
+use crate::cli::dispatch_subcommand;
 use crate::fs_util::sanitize_terminal_text;
 use crate::json::{JsonValue, parse_json};
 use crate::receipt::diff_receipts_json;
@@ -256,51 +257,28 @@ pub fn format_markdown_diff(diff_val: &JsonValue) -> String {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut format = InspectFormat::Human;
-    let mut positionals: Vec<PathBuf> = Vec::new();
-    let mut diff_mode = false;
+    dispatch_subcommand("inspect", args)
+}
 
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!(
-                "Usage: ohmyrust inspect [receipt.json] [--diff <base.json> <head.json>] [--format human|json|markdown] [--json]"
-            );
-            return 0;
-        } else if arg == "--json" {
-            format = InspectFormat::Json;
-        } else if arg == "--diff" {
-            diff_mode = true;
-        } else {
-            match required_value(&mut cur, arg, "--format") {
-                Ok(Some(val)) => {
-                    match val {
-                        "human" => format = InspectFormat::Human,
-                        "json" => format = InspectFormat::Json,
-                        "markdown" => format = InspectFormat::Markdown,
-                        other => {
-                            eprintln!(
-                                "Error: unknown --format '{}'; expected human, json, or markdown",
-                                sanitize_terminal_text(other)
-                            );
-                            return 2;
-                        }
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    eprintln!("Error: {err}");
-                    return 2;
-                }
-            }
-            if arg.starts_with('-') {
-                eprintln!("Error: unknown flag '{arg}'");
+pub(crate) fn run_parsed(args: InspectArgs) -> i32 {
+    let format = if args.json {
+        InspectFormat::Json
+    } else {
+        match args.format.as_deref() {
+            None | Some("human") => InspectFormat::Human,
+            Some("json") => InspectFormat::Json,
+            Some("markdown") => InspectFormat::Markdown,
+            Some(other) => {
+                eprintln!(
+                    "Error: unknown --format '{}'; expected human, json, or markdown",
+                    sanitize_terminal_text(other)
+                );
                 return 2;
             }
-            positionals.push(PathBuf::from(arg));
         }
-    }
+    };
+    let diff_mode = args.diff;
+    let positionals = args.paths;
 
     let diff_paths = if diff_mode {
         positionals.clone()

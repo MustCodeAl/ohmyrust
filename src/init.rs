@@ -1,9 +1,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::assets::{CI_YML, CLIPPY_TOML, DENY_TOML, JUSTFILE, LINTS_TOML};
-use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode};
+use crate::cli::args::InitArgs;
+use crate::cli::{ApplyMode, OutputMode, OverwriteMode, dispatch_subcommand};
 use crate::fs_util::{has_gitignore_entry, iso8601_now, resolve_cwd};
 use crate::json::JsonValue;
 
@@ -477,47 +478,34 @@ impl InitReport {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd = resolve_cwd(None);
-    let mut apply = ApplyMode::DryRun;
-    let mut check_mode = false;
-    let mut overwrite = OverwriteMode::Preserve;
-    let mut mode = OutputMode::Human;
-    let mut linker: Option<String> = None;
-    let mut ci: Option<String> = None;
-    let mut hooks = HooksMode::None;
+    dispatch_subcommand("init", args)
+}
 
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!(
-                "Usage: ohmyrust init [--cwd <dir>] [--apply | --dry-run | --check] [--force] [--linker mold|lld] [--ci github] [--hooks] [--json]"
-            );
-            return 0;
-        } else if arg == "--apply" {
-            apply = ApplyMode::Apply;
-        } else if arg == "--dry-run" {
-            apply = ApplyMode::DryRun;
-        } else if arg == "--check" {
-            check_mode = true;
-            apply = ApplyMode::DryRun;
-        } else if arg == "--force" {
-            overwrite = OverwriteMode::Force;
-        } else if arg == "--hooks" {
-            hooks = HooksMode::InstallPreCommit;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if let Some(val) = cur.match_value(arg, "--cwd") {
-            cwd = resolve_cwd(Some(Path::new(val)));
-        } else if let Some(val) = cur.match_value(arg, "--linker") {
-            linker = Some(val.to_owned());
-        } else if let Some(val) = cur.match_value(arg, "--ci") {
-            ci = Some(val.to_owned());
-        }
-    }
-
-    if check_mode {
-        apply = ApplyMode::DryRun;
-    }
+pub(crate) fn run_parsed(args: InitArgs) -> i32 {
+    let cwd = resolve_cwd(args.cwd.as_deref());
+    let check_mode = args.check;
+    let apply = if check_mode || !args.apply {
+        ApplyMode::DryRun
+    } else {
+        ApplyMode::Apply
+    };
+    let overwrite = if args.force {
+        OverwriteMode::Force
+    } else {
+        OverwriteMode::Preserve
+    };
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let linker = args.linker;
+    let ci = args.ci;
+    let hooks = if args.hooks {
+        HooksMode::InstallPreCommit
+    } else {
+        HooksMode::None
+    };
 
     let mut report = plan_init(&InitOptions {
         cwd,

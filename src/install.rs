@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::assets::SKILL_BUNDLE;
-use crate::cli::ApplyMode;
+use crate::cli::args::InstallArgs;
+use crate::cli::{ApplyMode, dispatch_subcommand};
 use crate::fs_util::{home_dir, resolve_cwd};
 use crate::mcp_install::{McpInstallAction, McpInstallScope, run_mcp_install};
 
@@ -111,55 +112,31 @@ fn report_verify(label: &str, dest: &Path) -> bool {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut apply = ApplyMode::Apply;
-    let mut action = InstallAction::Install;
-    let mut scope = InstallScope::Detected;
-    let mut project_dir: Option<Option<PathBuf>> = None;
-    let mut target_name: Option<String> = None;
-    let mut with_mcp = false;
-    let mut mcp_only = false;
+    dispatch_subcommand("install", args)
+}
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
-        if arg == "--help" || arg == "-h" {
-            println!(
-                "Usage: ohmyrust install [--project [dir]] [--target <name>] [--all] [--mcp] [--mcp-only] [--dry-run] [--uninstall] [--verify]\n\n\
-                 Skill targets: claude, codex, gemini, cursor, opencode, agents, copilot (with --project)\n\
-                 MCP targets:   claude, codex, gemini, antigravity, cursor, opencode, copilot (with --project)\n\
-                 Default: installs embedded skill bundle to existing agent skill directories (or ~/.agents/skills/ohmyrust)."
-            );
-            return 0;
-        } else if arg == "--mcp" {
-            with_mcp = true;
-        } else if arg == "--mcp-only" {
-            with_mcp = true;
-            mcp_only = true;
-        } else if arg == "--dry-run" {
-            apply = ApplyMode::DryRun;
-        } else if arg == "--uninstall" {
-            action = InstallAction::Uninstall;
-        } else if arg == "--verify" {
-            action = InstallAction::Verify;
-        } else if arg == "--all" {
-            scope = InstallScope::All;
-        } else if arg == "--project" {
-            if idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
-                project_dir = Some(Some(PathBuf::from(&args[idx + 1])));
-                idx += 1;
-            } else {
-                project_dir = Some(None);
-            }
-        } else if let Some(val) = arg.strip_prefix("--project=") {
-            project_dir = Some(Some(PathBuf::from(val)));
-        } else if arg == "--target" && idx + 1 < args.len() {
-            target_name = Some(args[idx + 1].clone());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--target=") {
-            target_name = Some(val.to_owned());
-        }
-        idx += 1;
-    }
+pub(crate) fn run_parsed(args: InstallArgs) -> i32 {
+    let apply = if args.dry_run {
+        ApplyMode::DryRun
+    } else {
+        ApplyMode::Apply
+    };
+    let action = if args.verify {
+        InstallAction::Verify
+    } else if args.uninstall {
+        InstallAction::Uninstall
+    } else {
+        InstallAction::Install
+    };
+    let scope = if args.all {
+        InstallScope::All
+    } else {
+        InstallScope::Detected
+    };
+    let project_dir: Option<Option<PathBuf>> = args.project.map(Some);
+    let target_name = args.target;
+    let with_mcp = args.mcp || args.mcp_only;
+    let mcp_only = args.mcp_only;
 
     let mcp_scope = if scope == InstallScope::All {
         McpInstallScope::All

@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::audit::AuditReport;
-use crate::cli::{ArgCursor, case_command_output, required_value};
+use crate::cli::args::ImproveArgs;
+use crate::cli::{OutputMode, dispatch_subcommand, emit_case_output};
 use crate::fix::pin_git_line_at_revision;
 use crate::fs_util::{atomic_write, resolve_cwd};
 use crate::gate::{GateOptions, run_gate_with_defaults};
@@ -603,41 +604,29 @@ pub fn run_improve(opts: &ImproveOptions) -> Result<(JsonValue, String, i32), St
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    case_command_output(
-        args,
-        "Usage: ohmyrust improve --case CASE_ID [--plan|--apply|--verify] [--cwd DIR] [--gate] [--json]",
-        |args| {
-            let mut cwd = PathBuf::from(".");
-            let mut case = None;
-            let mut mode = None;
-            let mut gate = false;
-            let mut cur = ArgCursor::new(args);
-            while let Some(arg) = cur.next_arg() {
-                if let Some(v) = required_value(&mut cur, arg, "--cwd")? {
-                    cwd = v.into();
-                } else if let Some(v) = required_value(&mut cur, arg, "--case")? {
-                    case = Some(v.to_owned());
-                } else if arg == "--gate" {
-                    gate = true;
-                } else if matches!(arg, "--plan" | "--apply" | "--verify") {
-                    let selected = match arg {
-                        "--apply" => ImproveMode::Apply,
-                        "--verify" => ImproveMode::Verify,
-                        _ => ImproveMode::Plan,
-                    };
-                    if mode.replace(selected).is_some() {
-                        return Err("Choose only one of --plan, --apply, or --verify".to_owned());
-                    }
-                } else if arg != "--json" {
-                    return Err(format!("Unknown improve option: {arg}"));
-                }
-            }
-            run_improve(&ImproveOptions {
-                cwd,
-                case: case.ok_or_else(|| "--case is required".to_owned())?,
-                mode: mode.unwrap_or(ImproveMode::Plan),
-                gate,
-            })
-        },
-    )
+    dispatch_subcommand("improve", args)
+}
+
+pub(crate) fn run_parsed(args: ImproveArgs) -> i32 {
+    let output_mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let result = (|| {
+        let mode = if args.apply {
+            ImproveMode::Apply
+        } else if args.verify {
+            ImproveMode::Verify
+        } else {
+            ImproveMode::Plan
+        };
+        run_improve(&ImproveOptions {
+            cwd: args.cwd.unwrap_or_else(|| PathBuf::from(".")),
+            case: args.case.ok_or_else(|| "--case is required".to_owned())?,
+            mode,
+            gate: args.gate,
+        })
+    })();
+    emit_case_output(output_mode, result)
 }

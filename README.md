@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/deps-0-161614" alt="Zero dependencies">
+  <img src="https://img.shields.io/badge/CLI-usage--rs-161614" alt="usage-rs CLI">
   <img src="https://img.shields.io/badge/pure-Rust-d9532f" alt="Pure Rust">
   <img src="https://img.shields.io/badge/audit%20rules-25-161614" alt="25 audit rules">
   <img src="https://img.shields.io/badge/references-7-d9532f" alt="7 reference guides">
@@ -39,7 +39,7 @@
 
 ## Why `ohmyrust`?
 
-AI coding agents can write Rust that compiles—yet still burn context and disk on slow rebuilds, conflicting `RUSTC_WRAPPER` configs, `tokio` executor stalls, and brittle `.unwrap()` panics. `ohmyrust` gives agents a deterministic **audit → scaffold → build → gate** loop in a single zero-dependency Rust binary:
+AI coding agents can write Rust that compiles—yet still burn context and disk on slow rebuilds, conflicting `RUSTC_WRAPPER` configs, `tokio` executor stalls, and brittle `.unwrap()` panics. `ohmyrust` gives agents a deterministic **audit → scaffold → build → gate** loop in a single pure-Rust binary:
 
 | Failure Mode (Without `ohmyrust`) | Guardrail (With `ohmyrust`) |
 |---|---|
@@ -67,7 +67,7 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 
 ## Install
 
-Pure Rust (`edition = "2024"`). Zero external crate dependencies.
+Pure Rust (`edition = "2024"`), powered by a declarative [`usage-rs`](https://usage.jdx.dev) CLI with built-in shell completions and a portable Usage KDL spec.
 
 ```bash
 cargo binstall ohmyrust   # prebuilt binary (fast)
@@ -109,6 +109,19 @@ ohmyrust mcp install --all             # configure MCP for all supported harness
 ohmyrust install --target claude       # install for a specific agent
 ohmyrust install --project /path/repo  # install into <repo>/.agents/skills/ohmyrust
 ohmyrust install --all                 # install to all agent directories
+```
+
+### Shell Completions &amp; Usage Spec
+
+`ohmyrust` derives its CLI parser, help text, dynamic shell completions, and Usage KDL spec (`completions/ohmyrust.usage.kdl`) from a single `usage-rs` declaration:
+
+```bash
+ohmyrust completions bash         # Bash completion script
+ohmyrust completions zsh          # Zsh completion script
+ohmyrust completions fish         # Fish completion script
+ohmyrust completions powershell   # PowerShell completion script (alias: pwsh)
+ohmyrust completions elvish       # Elvish completion script
+ohmyrust usage-spec               # Emit portable Usage KDL spec (alias: spec)
 ```
 
 ---
@@ -208,7 +221,7 @@ ohmyrust mcp
 - `timings --diff` compares two saved Cargo timing reports and shows up to 15 slower and 15 faster crates. A crate missing from one build counts as zero seconds there. The optional limit applies to Cargo's total elapsed time. A 10% limit allows exactly 10% growth and exits with code 2 above it. With a zero baseline, any increase exceeds the limit.
 - `timings --record` appends the latest Cargo timing report, current Git commit, and slowest crates to `.ohmyrust/timings-history.jsonl`. `timings --trend` shows recorded totals, changes from the previous run, and the largest crate timing changes. Invalid history lines are skipped.
 - `clean --analyze` reads `target/` without deleting files. It reports space by category, the largest artifacts, and dependency versions found in Cargo dep-info files that are absent from `Cargo.lock`. Use `--top N` to change the artifact limit and `--json` for structured output.
-- `mcp`: Runs a zero-dependency stdio JSON-RPC 2.0 MCP server. Use `tools/list` to discover the available tools.
+- `mcp`: Runs a pure-Rust stdio JSON-RPC 2.0 MCP server. Use `tools/list` to discover the available tools.
 
 ### 9. `investigate`, `prescribe` &amp; `improve` — Review an Audit Finding
 
@@ -256,7 +269,8 @@ for the diagnosis format and details on reading the results.
 
 ```text
 ohmyrust/
-├── Cargo.toml               # Zero-dependency Rust crate with BeautifulRust lints
+├── Cargo.toml               # Pure-Rust crate with usage-rs CLI & BeautifulRust lints
+├── completions/             # Committed Usage KDL spec (ohmyrust.usage.kdl)
 ├── clippy.toml              # max-fn-params-bools = 0, test exemptions
 ├── deny.toml                # Supply-chain & license policy
 ├── justfile                 # Canonical task runner

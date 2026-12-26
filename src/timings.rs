@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::{ArgCursor, OutputMode, StrictMode, cli_error, required_value};
+use crate::cli::args::TimingsArgs;
+use crate::cli::{OutputMode, StrictMode, cli_error, dispatch_subcommand, emit_case_output};
 use crate::deps::find_duplicate_crates;
 use crate::fs_util::{resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
@@ -381,82 +382,65 @@ impl TimingsReport {
 mod diff;
 mod history;
 
-const USAGE: &str = "Usage: ohmyrust timings [--cwd <dir>] [--run] [--top <N>] [--threshold-secs <S>] [--json]
-       ohmyrust timings --diff <base.html> <head.html> [--max-regression-pct <N>] [--cwd <dir>] [--json]
-       ohmyrust timings --record [--cwd <dir>] [--json]
-       ohmyrust timings --trend [--limit <N>] [--cwd <dir>] [--json]";
-
 pub fn run_cli(args: &[String]) -> i32 {
-    if args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--record" | "--trend"))
-    {
-        return crate::cli::case_command_output(args, USAGE, history::run);
-    }
-    if args
-        .iter()
-        .any(|arg| arg == "--diff" || arg.starts_with("--max-regression-pct"))
-    {
-        return crate::cli::case_command_output(args, USAGE, diff::run);
-    }
-    let mut cwd_arg: Option<PathBuf> = None;
-    let mut mode = if args.iter().any(|a| a == "--json") {
+    dispatch_subcommand("timings", args)
+}
+
+pub(crate) fn run_parsed(args: TimingsArgs) -> i32 {
+    let mode = if args.json {
         OutputMode::Json
     } else {
         OutputMode::Human
     };
-    let mut action = TimingsAction::InspectOnly;
-    let mut options = TimingsOptions::default();
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!("{USAGE}");
-            return 0;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if arg == "--run" {
-            action = TimingsAction::RunBuild;
+    if args.record || args.trend {
+        let action = if args.record {
+            history::HistoryAction::Record
         } else {
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    cwd_arg = Some(PathBuf::from(val));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
+            history::HistoryAction::Trend
+        };
+        return emit_case_output(
+            mode,
+            history::run_parsed(args.cwd.as_deref(), action, args.limit.as_deref()),
+        );
+    }
+    if !args.diff.is_empty() || args.max_regression_pct.is_some() {
+        return emit_case_output(
+            mode,
+            diff::run_parsed(
+                args.cwd.as_deref(),
+                &args.diff,
+                args.max_regression_pct.as_deref(),
+            ),
+        );
+    }
+
+    let action = if args.run {
+        TimingsAction::RunBuild
+    } else {
+        TimingsAction::InspectOnly
+    };
+    let mut options = TimingsOptions::default();
+    if let Some(val) = args.top.as_deref() {
+        match val.parse::<usize>() {
+            Ok(top) if top >= 1 => options.top = top,
+            _ => return cli_error(mode, "--top must be a positive integer"),
+        }
+    }
+    if let Some(val) = args.threshold_secs.as_deref() {
+        match val.parse::<f64>() {
+            Ok(threshold) if threshold.is_finite() && threshold >= 0.0 => {
+                options.threshold_secs = threshold;
             }
-            match required_value(&mut cur, arg, "--top") {
-                Ok(Some(val)) => match val.parse::<usize>() {
-                    Ok(top) if top >= 1 => {
-                        options.top = top;
-                        continue;
-                    }
-                    _ => return cli_error(mode, "--top must be a positive integer"),
-                },
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
+            _ => {
+                return cli_error(
+                    mode,
+                    "--threshold-secs must be a non-negative finite number",
+                );
             }
-            match required_value(&mut cur, arg, "--threshold-secs") {
-                Ok(Some(val)) => match val.parse::<f64>() {
-                    Ok(threshold) if threshold.is_finite() && threshold >= 0.0 => {
-                        options.threshold_secs = threshold;
-                        continue;
-                    }
-                    _ => {
-                        return cli_error(
-                            mode,
-                            "--threshold-secs must be a non-negative finite number",
-                        );
-                    }
-                },
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
-            }
-            return cli_error(mode, &format!("Unexpected argument '{arg}'"));
         }
     }
 
-    let report = analyze_timings_with_options(cwd_arg.as_deref(), action, &options);
+    let report = analyze_timings_with_options(args.cwd.as_deref(), action, &options);
     match mode {
         OutputMode::Json => println!("{}", report.to_json().to_pretty_string()),
         OutputMode::Human => {

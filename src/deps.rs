@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cli::{ArgCursor, OutputMode, cli_error, required_value};
+use crate::cli::args::DepsArgs;
+use crate::cli::{OutputMode, dispatch_subcommand};
 use crate::fs_util::{probe_command, resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
 
@@ -419,35 +420,21 @@ impl DepsReport {
     }
 }
 
-const USAGE: &str =
-    "Usage: ohmyrust deps [--cwd <dir>] [--fail-on-duplicates] [--fail-on-openssl] [--json]";
-
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut opts = DepsOptions::default();
-    let mut mode = OutputMode::Human;
-    let mut cur = ArgCursor::new(args);
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!("{USAGE}");
-            return 0;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if arg == "--fail-on-duplicates" {
-            opts.fail_on_duplicates = true;
-        } else if arg == "--fail-on-openssl" {
-            opts.fail_on_openssl = true;
-        } else {
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    opts.cwd = Some(PathBuf::from(val));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => return cli_error(mode, &err),
-            }
-            return cli_error(mode, &format!("Unexpected argument '{arg}'"));
-        }
-    }
+    dispatch_subcommand("deps", args)
+}
+
+pub(crate) fn run_parsed(args: DepsArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let opts = DepsOptions {
+        cwd: args.cwd,
+        fail_on_duplicates: args.fail_on_duplicates,
+        fail_on_openssl: args.fail_on_openssl,
+    };
 
     let report = analyze_deps_with_options(&opts);
     match mode {

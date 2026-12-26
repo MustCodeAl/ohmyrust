@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::assets::{CLIPPY_TOML, DENY_TOML, JUSTFILE, LINTS_TOML};
-use crate::cli::{ApplyMode, OutputMode, OverwriteMode};
+use crate::cli::args::NewArgs;
+use crate::cli::{ApplyMode, OutputMode, OverwriteMode, dispatch_subcommand};
 use crate::fs_util::{iso8601_now, resolve_cwd};
 use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
@@ -585,55 +586,31 @@ impl ScaffoldReport {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut mode = OutputMode::Human;
-    let mut apply = ApplyMode::Apply;
-    let mut dir = resolve_cwd(None);
-    let mut linker: Option<String> = None;
-    let mut ci: Option<String> = None;
-    let mut hooks = HooksMode::None;
-    let mut member = false;
-    let mut positional: Vec<String> = Vec::new();
+    dispatch_subcommand("new", args)
+}
 
-    let mut idx = 0;
-    while idx < args.len() {
-        let arg = &args[idx];
-        if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if arg == "--dry-run" {
-            apply = ApplyMode::DryRun;
-        } else if arg == "--member" {
-            member = true;
-        } else if arg == "--hooks" {
-            hooks = HooksMode::InstallPreCommit;
-        } else if arg == "--linker" && idx + 1 < args.len() {
-            linker = Some(args[idx + 1].as_str().to_owned());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--linker=") {
-            linker = Some(val.to_owned());
-        } else if arg == "--ci" && idx + 1 < args.len() {
-            ci = Some(args[idx + 1].as_str().to_owned());
-            idx += 1;
-        } else if let Some(val) = arg.strip_prefix("--ci=") {
-            ci = Some(val.to_owned());
-        } else if (arg == "--dir" || arg == "--cwd") && idx + 1 < args.len() {
-            dir = resolve_cwd(Some(Path::new(&args[idx + 1])));
-            idx += 1;
-        } else if let Some(val) = arg
-            .strip_prefix("--dir=")
-            .or_else(|| arg.strip_prefix("--cwd="))
-        {
-            dir = resolve_cwd(Some(Path::new(val)));
-        } else if !arg.starts_with('-') {
-            positional.push(arg.clone());
-        }
-        idx += 1;
-    }
-
-    let kind = positional
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "cli".to_owned());
-    let name = positional.get(1).cloned();
+pub(crate) fn run_parsed(args: NewArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let apply = if args.dry_run {
+        ApplyMode::DryRun
+    } else {
+        ApplyMode::Apply
+    };
+    let dir = resolve_cwd(args.dir.as_deref());
+    let linker = args.linker;
+    let ci = args.ci;
+    let hooks = if args.hooks {
+        HooksMode::InstallPreCommit
+    } else {
+        HooksMode::None
+    };
+    let member = args.member;
+    let kind = args.kind;
+    let name = args.name;
 
     if let Err(err) = crate::init::validate_init_flags(linker.as_deref(), ci.as_deref()) {
         if mode == OutputMode::Json {

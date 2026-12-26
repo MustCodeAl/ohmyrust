@@ -1,0 +1,422 @@
+name ohmyrust
+bin ohmyrust
+version "0.5.0"
+about "Rust AI-agent skill & deterministic CLI toolkit for starting, caching, linting, testing, and porting Rust projects."
+unknown_flags error
+disable_version_flag #true
+flag "-v --version" help="Print version information." action=version
+flag "-h --help" help="Print help" action=help builtin=#true
+cmd install help_heading="Setup & scaffolding" help="Install, verify, or uninstall the embedded skill bundle (and optional MCP configs)." {
+    flag --project help="Install into a project directory instead of global user agent directories (defaults to `.`)." value_optional=#true default_missing=. {
+        arg "[PROJECT]" required=#false
+    }
+    flag --target help="Target agent harness (skills: claude, codex, gemini, cursor, opencode, agents, copilot; MCP: +antigravity)." {
+        arg <TARGET> {
+            choices strict=#false claude codex gemini cursor opencode agents copilot antigravity antigravity-cli
+        }
+    }
+    flag --all help="Apply to all known agent directories, not only detected ones."
+    flag --mcp help="Also install or uninstall `ohmyrust mcp` client configurations."
+    flag --mcp-only help="Only install or uninstall `ohmyrust mcp` client configurations (skip skill bundle)."
+    flag --dry-run help="Preview actions without writing or deleting files."
+    flag --uninstall help="Remove installed skill bundle (and MCP config when `--mcp` or `--mcp-only` is set)."
+    flag --verify help="Verify installed skill bundle files match the embedded assets."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete project type=dir
+    example "ohmyrust install --project . --dry-run" help="Preview installing the skill bundle into the current project"
+}
+cmd new help_heading="Setup & scaffolding" help="Scaffold a new Rust project or workspace member with strict lints and CI." {
+    flag "--dir --cwd" help="Parent directory in which to create the project (alias: `--cwd`)." {
+        arg <DIR>
+    }
+    flag --linker help="Configure a fast linker (`mold` or `lld`) in `.cargo/config.toml`." {
+        arg <LINKER> {
+            choices strict=#false mold lld
+        }
+    }
+    flag --ci help="Generate a CI workflow (`github`)." {
+        arg <CI> {
+            choices strict=#false github
+        }
+    }
+    flag --hooks help="Install a git pre-commit hook in the scaffolded repository."
+    flag --member help="Register the scaffolded crate as a member of an enclosing workspace."
+    flag --dry-run help="Preview planned files without writing to disk."
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg "[KIND]" help="Project template kind (default: `cli`)." default=cli {
+        choices strict=#false cli lib service workspace rune-gui gpui iced egui
+    }
+    arg "[NAME]" help="Crate or workspace name."
+    complete name type=none
+    complete dir type=dir
+    example "ohmyrust new cli my-tool --linker mold --ci github" help="Scaffold a CLI crate with mold linker and GitHub Actions CI"
+}
+cmd doctor help_heading="Setup & scaffolding" help="Audit toolchain, build-cache wrappers, and Cargo.toml configuration." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --json help="Emit structured JSON diagnostics."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    example "ohmyrust doctor --json" help="Emit toolchain diagnostics as JSON"
+}
+cmd init help_heading="Setup & scaffolding" help="Preview, check, or scaffold `clippy.toml`, `[lints]`, `deny.toml`, CI, and git hooks." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --apply help="Write missing config files and hook scripts atomically." overrides=--dry-run
+    flag --dry-run help="Preview planned changes without modifying disk (default)." overrides=--apply
+    flag --check help="Check for guardrail drift without modifying disk (exits 2 on drift)."
+    flag --force help="Overwrite existing managed config files."
+    flag --linker help="Configure a fast linker (`mold` or `lld`) in `.cargo/config.toml`." {
+        arg <LINKER> {
+            choices strict=#false mold lld
+        }
+    }
+    flag --ci help="Generate a CI workflow (`github`)." {
+        arg <CI> {
+            choices strict=#false github
+        }
+    }
+    flag --hooks help="Install a git pre-commit hook."
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    example "ohmyrust init --apply --hooks" help="Write starter guardrails and install pre-commit hook"
+}
+cmd audit help_heading="Audit & remediation" help="Run zero-compile 29-rule static Rust audit with scoring and SARIF/GitHub output." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --strict help="Fail (exit 2) on warnings in addition to errors."
+    flag --changed help="Scan only git-changed and untracked Rust/Cargo files."
+    flag --list-rules help="Print all built-in audit rules and exit."
+    flag --format help="Output format (`human`, `json`, `github`, or `sarif`)." {
+        arg <FORMAT> {
+            choices strict=#false human json github sarif
+        }
+    }
+    flag --json help="Shorthand for `--format json`."
+    flag --min-score help="Fail (exit 2) if raw audit score is below `<0-100>`." allow_negative_numbers=#true {
+        arg <MIN_SCORE>
+    }
+    flag --min-normalized-score help="Fail (exit 2) if normalized audit score is below `<0-100>`." allow_negative_numbers=#true {
+        arg <MIN_NORMALIZED_SCORE>
+    }
+    flag --exclude help="Comma-separated rule IDs or relative paths to exclude (repeatable)." var=#true delimiter=, {
+        arg <EXCLUDE>
+    }
+    flag --rule help="Comma-separated rule IDs to run exclusively (repeatable)." var=#true delimiter=, {
+        arg <RULE>
+    }
+    flag --summary help="Emit a per-rule summary table (or include `summary` in JSON)."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete min_score type=none
+    complete min_normalized_score type=none
+    complete exclude type=none
+    complete rule type=none
+    example "ohmyrust audit --changed --strict" help="Audit only git-changed files and fail on warnings"
+}
+cmd investigate help_heading="Audit & remediation" help="Examine audit findings with grouped context lines and remediation questions." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --rule help="Filter cases to a specific rule ID." {
+        arg <RULE>
+    }
+    flag --finding help="Filter cases to a specific case/finding ID." {
+        arg <FINDING>
+    }
+    flag --scope help="Scope filter (`production` or `all`; default: `production`)." {
+        arg <SCOPE> {
+            choices strict=#false production all
+        }
+    }
+    flag --context help="Number of surrounding source lines to capture per match (default: 2)." allow_negative_numbers=#true {
+        arg <CONTEXT>
+    }
+    flag --save help="Persist cases to `.ohmyrust/cases.json` (or `--output`)."
+    flag --output help="Custom relative output path for `--save`." {
+        arg <OUTPUT>
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete rule type=none
+    complete finding type=none
+    complete context type=none
+    complete output type=path:json
+    example "ohmyrust investigate --rule PROD_UNWRAP --save" help="Collect evidence for PROD_UNWRAP findings into .ohmyrust/cases.json"
+}
+cmd prescribe help_heading="Audit & remediation" help="Rank case-specific remediation prescriptions from audit findings or diagnoses." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --case help="Filter prescriptions to a specific case ID." {
+        arg <CASE>
+    }
+    flag --severity help="Filter cases by severity (`error` or `warn`)." {
+        arg <SEVERITY> {
+            choices strict=#false error warn
+        }
+    }
+    flag --scope help="Filter cases by scope (`production`, `test`, `bench`, `example`, or `build-script`)." {
+        arg <SCOPE> {
+            choices strict=#false production test bench example build-script
+        }
+    }
+    flag --diagnoses help="Merge agent diagnoses from a JSON file." {
+        arg <DIAGNOSES>
+    }
+    flag --format help="Output format (`human`, `json`, or `markdown`)." {
+        arg <FORMAT> {
+            choices strict=#false human json markdown
+        }
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete case type=none
+    complete diagnoses type=path:json
+    example "ohmyrust prescribe --severity error --format markdown" help="Render a Markdown remediation checklist for error findings"
+}
+cmd improve help_heading="Audit & remediation" help="Plan, apply one offline auto-applicable recipe, or verify case clearance." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --case help="Target case ID (required)." {
+        arg <CASE>
+    }
+    flag --plan help="Show the improvement plan without modifying files (default)." {
+        conflicts --apply --verify
+    }
+    flag --apply help="Apply one offline auto-applicable recipe." {
+        conflicts --plan --verify
+    }
+    flag --verify help="Re-audit and verify whether the case was cleared." {
+        conflicts --plan --apply
+    }
+    flag --gate help="Run the verification gate alongside verify/apply."
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete case type=none
+    example "ohmyrust improve --case CASE-001 --verify" help="Verify whether CASE-001 was cleared by recent edits"
+}
+cmd waive help_heading="Audit & remediation" help="Record, list, or remove justified rule waivers in .ohmyrust/project.json." {
+    flag --reason help="Substantive justification explaining why the rule is waived." {
+        arg <REASON>
+    }
+    flag --file help="Restrict waiver to one relative file path." {
+        arg <FILE>
+    }
+    flag --expires help="Optional expiration date (`YYYY-MM-DD`)." {
+        arg <EXPIRES>
+    }
+    flag --list help="List active waivers recorded in `.ohmyrust/project.json`."
+    flag --remove help="Remove an existing waiver for `<RULE_ID>`." {
+        arg <REMOVE>
+    }
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg "[RULE_ID]" help="Audit rule ID to waive (omit with `--list` or `--remove`)."
+    complete rule_id type=none
+    complete reason type=none
+    complete file type=path
+    complete expires type=none
+    complete remove type=none
+    complete cwd type=dir
+    example "ohmyrust waive PROD_UNWRAP --reason \"Validated in constructor\" --file src/lib.rs" help="Record a file-scoped waiver for PROD_UNWRAP"
+}
+cmd fix help_heading="Audit & remediation" help="Auto-fix configs, formatting, clippy lints, RUSTC_WRAPPER conflicts, and floating git deps." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --apply help="Apply automated fixes to disk." overrides=--dry-run
+    flag --dry-run help="Preview planned fixes without modifying disk (default)." overrides=--apply
+    flag --pin-git help="Pin floating git dependencies in Cargo.toml using Cargo.lock revisions."
+    flag --fix-overflow-checks help="Re-enable `overflow-checks` in release profiles."
+    flag --resolve-wrapper help="Resolve conflicting `RUSTC_WRAPPER` configuration in favor of `<NAME>`." {
+        arg <RESOLVE_WRAPPER>
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete resolve_wrapper type=none
+    example "ohmyrust fix --apply --pin-git" help="Apply automated fixes and pin floating git dependencies"
+}
+cmd deps help_heading="Dependencies, timings & porting" help="Inspect Cargo.lock for duplicate crate versions and native OpenSSL dependencies." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --fail-on-duplicates help="Exit 2 if duplicate crate versions are found in Cargo.lock."
+    flag --fail-on-openssl help="Exit 2 if native `openssl-sys` is found in Cargo.lock."
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    example "ohmyrust deps --fail-on-duplicates --json" help="Check Cargo.lock for duplicates and emit JSON"
+}
+cmd timings help_heading="Dependencies, timings & porting" help="Analyze, diff, record, and trend `cargo build --timings` reports." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --run help="Run `cargo build --timings` before analyzing the generated report." {
+        conflicts --diff --record --trend
+    }
+    flag --top help="Number of slowest crates to display (default: 15)." allow_negative_numbers=#true {
+        conflicts --diff --record --trend
+        arg <TOP>
+    }
+    flag --threshold-secs help="Only report crates taking at least `<S>` seconds (default: 0.0)." allow_negative_numbers=#true {
+        conflicts --diff --record --trend
+        arg <THRESHOLD_SECS>
+    }
+    flag --diff help="Compare two Cargo timing HTML reports (`<base.html> <head.html>`)." {
+        conflicts --run --top --threshold-secs --record --trend --limit
+        arg "<BASE> <HEAD>" var_min=2 var_max=2
+    }
+    flag --max-regression-pct help="Fail `--diff` (exit 2) if total elapsed build time regresses by more than `<N>%`." allow_negative_numbers=#true requires=--diff {
+        arg <MAX_REGRESSION_PCT>
+    }
+    flag --record help="Record the latest Cargo timing report into `.ohmyrust/timings-history.jsonl`." {
+        conflicts --trend --diff --run --top --threshold-secs --limit --max-regression-pct
+    }
+    flag --trend help="Display build-time trends from `.ohmyrust/timings-history.jsonl`." {
+        conflicts --record --diff --run --top --threshold-secs --max-regression-pct
+    }
+    flag --limit help="Maximum number of trend entries to show with `--trend` (default: 20)." allow_negative_numbers=#true requires=--trend {
+        arg <LIMIT>
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete top type=none
+    complete threshold_secs type=none
+    complete diff type=path:html,htm
+    complete max_regression_pct type=none
+    complete limit type=none
+    example "ohmyrust timings --top 10 --threshold-secs 1.0" help="List the 10 slowest crates taking at least 1s"
+}
+cmd port help_heading="Dependencies, timings & porting" help="Analyze a non-Rust repository and recommend an incremental Rust porting strategy." {
+    flag --cwd help="Target repository directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    example "ohmyrust port --json" help="Emit porting recommendations as JSON"
+}
+cmd clean help_heading="Dependencies, timings & porting" help="Measure, analyze, or compact ./target via cargo-gc, cargo-steward, or fallback cleanup." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --analyze help="Explain `./target` disk usage without deleting files." {
+        conflicts --apply --dry-run --min-mb --older-than --doc --release --all-targets
+    }
+    flag --top help="Number of largest artifacts to show with `--analyze` (1..=1000, default: 20)." allow_negative_numbers=#true requires=--analyze {
+        arg <TOP>
+    }
+    flag --min-mb help="Skip cleanup if `./target` is smaller than `<N>` MB." allow_negative_numbers=#true {
+        arg <MIN_MB>
+    }
+    flag --older-than help="Remove artifacts older than `<DAYS>` days." allow_negative_numbers=#true {
+        arg <OLDER_THAN>
+    }
+    flag --doc help="Clean generated rustdoc output (`target/doc`)."
+    flag --release help="Clean release profile artifacts (`target/release`)."
+    flag --all-targets help="Clean all target artifacts rather than incremental/unused subsets."
+    flag --apply help="Execute cleanup actions on disk." overrides=--dry-run
+    flag --dry-run help="Measure and report planned cleanup without deleting files (default)." overrides=--apply
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete top type=none
+    complete min_mb type=none
+    complete older_than type=none
+    example "ohmyrust clean --analyze --top 15" help="Explain ./target disk usage without deleting files"
+}
+cmd gate help_heading="Verification & receipts" help="Run staged verification gate and emit an honest taint-tracked receipt." {
+    flag --cwd help="Target Rust project directory (default: current directory)." {
+        arg <CWD>
+    }
+    flag --strict help="Fail (exit 2) on warnings or degraded steps."
+    flag --timeout help="Per-step timeout in seconds (must be > 0)." allow_negative_numbers=#true {
+        arg <TIMEOUT>
+    }
+    flag --skip help="Comma-separated gate step names to skip (repeatable; marks receipt TAINTED)." var=#true delimiter=, {
+        arg <SKIP> {
+            choices strict=#false static_audit audit fmt clippy test nextest doctest deny machete unsafe_verify
+        }
+    }
+    flag --fail-fast help="Stop running later gate steps after the first failure."
+    flag --verify-unsafe help="Run unsafe-code verification checks (`cargo careful` / Miri when available)."
+    flag --receipt help="Write verification receipt JSON (defaults to `.ohmyrust/receipt.json` when bare `--receipt` is given)." value_optional=#true default_missing=".ohmyrust/receipt.json" {
+        arg "[RECEIPT]" required=#false
+    }
+    flag --json help="Emit structured JSON output."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    complete cwd type=dir
+    complete timeout type=none
+    complete receipt type=path:json
+    example "ohmyrust gate --strict --receipt" help="Run the full verification gate and write .ohmyrust/receipt.json"
+}
+cmd inspect help_heading="Verification & receipts" help="Inspect a verification receipt or diff two receipts to detect regressions." {
+    flag --diff help="Compare two receipt JSON files (`<base.json> <head.json>`) and exit 2 on regression."
+    flag --format help="Output format (`human`, `json`, or `markdown`)." {
+        arg <FORMAT> {
+            choices strict=#false human json markdown
+        }
+    }
+    flag --json help="Shorthand for `--format json`."
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg "[PATHS]..." help="Receipt JSON path (default: `.ohmyrust/receipt.json`), or `<base.json> <head.json>` with `--diff`."
+    complete paths type=path:json
+    example "ohmyrust inspect --diff base.json head.json --format markdown" help="Compare two verification receipts as Markdown"
+}
+cmd mcp help_heading="Agent & CLI" help="Run the stdio JSON-RPC 2.0 MCP server or install MCP client configurations." {
+    flag "-h --help" help="Print help" action=help builtin=#true
+    cmd install help="Install or uninstall `ohmyrust mcp` entries in AI client configs." {
+        flag --project help="Configure project-scoped MCP files instead of global user configs (defaults to `.`)." value_optional=#true default_missing=. {
+            arg "[PROJECT]" required=#false
+        }
+        flag --target help="Target MCP client harness (global: claude, codex, gemini, antigravity, antigravity-cli, cursor, opencode; project: claude, codex, cursor, opencode, copilot)." {
+            arg <TARGET> {
+                choices strict=#false claude codex gemini antigravity antigravity-cli cursor opencode copilot
+            }
+        }
+        flag --all help="Configure all known MCP clients, not only detected ones."
+        flag --dry-run help="Preview config edits without writing to disk."
+        flag --uninstall help="Remove `ohmyrust` from MCP client configs."
+        flag "-h --help" help="Print help" action=help builtin=#true
+        complete project type=dir
+    }
+    example "ohmyrust mcp install --dry-run" help="Preview MCP config registration for detected AI clients"
+}
+cmd completions help_heading="Agent & CLI" help="Generate shell completion scripts via `usage-rs`." {
+    flag "-h --help" help="Print help" action=help builtin=#true
+    arg <SHELL> help="Target shell for completion script generation." {
+        choices ignore_case=#true {
+            choice bash help="Bourne Again SHell."
+            choice zsh help="Z shell."
+            choice fish help="Friendly interactive shell."
+            choice powershell help=PowerShell. {
+                alias pwsh
+            }
+            choice elvish help="Elvish shell."
+        }
+    }
+    example "ohmyrust completions zsh" help="Print Zsh completion script to stdout"
+}
+cmd usage-spec help_heading="Agent & CLI" help="Emit the portable Usage KDL specification for `ohmyrust`." {
+    alias spec
+    flag "-h --help" help="Print help" action=help builtin=#true
+    example "ohmyrust usage-spec > completions/ohmyrust.usage.kdl" help="Write the Usage KDL spec to a file"
+}
+cmd version help_heading="Agent & CLI" help="Print the `ohmyrust` version." {
+    flag "-h --help" help="Print help" action=help builtin=#true
+}

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use crate::audit::{AuditOptions, run_audit};
 use crate::audit_strip::strip_comments_and_strings;
-use crate::cli::{ApplyMode, ArgCursor, OutputMode, OverwriteMode, StrictMode, required_value};
+use crate::cli::args::FixArgs;
+use crate::cli::{ApplyMode, OutputMode, OverwriteMode, StrictMode, dispatch_subcommand};
 use crate::fs_util::{atomic_write, resolve_cwd, run_command_with_timeout, tail_chars};
 use crate::init::{HooksMode, InitOptions, plan_init};
 use crate::json::JsonValue;
@@ -660,77 +661,35 @@ impl FixReport {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd_arg: Option<PathBuf> = None;
-    let mut apply = ApplyMode::DryRun;
-    let mut mode = OutputMode::Human;
-    let mut resolve_wrapper: Option<String> = None;
-    let mut pin_git = PinGitMode::Skip;
-    let mut fix_overflow_checks = OverflowChecksMode::Skip;
+    dispatch_subcommand("fix", args)
+}
 
-    let mut cur = ArgCursor::new(args);
-    let mut cli_err: Option<String> = None;
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!(
-                "Usage: ohmyrust fix [--cwd <dir>] [--apply | --dry-run] [--pin-git] [--fix-overflow-checks] [--resolve-wrapper <name>] [--json]"
-            );
-            return 0;
-        } else if arg == "--apply" {
-            apply = ApplyMode::Apply;
-        } else if arg == "--dry-run" {
-            apply = ApplyMode::DryRun;
-        } else if arg == "--json" {
-            mode = OutputMode::Json;
-        } else if arg == "--pin-git" {
-            pin_git = PinGitMode::Pin;
-        } else if arg == "--fix-overflow-checks" {
-            fix_overflow_checks = OverflowChecksMode::Fix;
-        } else {
-            match required_value(&mut cur, arg, "--resolve-wrapper") {
-                Ok(Some(val)) => {
-                    resolve_wrapper = Some(val.to_owned());
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    cwd_arg = Some(PathBuf::from(val));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            cli_err = Some(format!("Unknown argument '{arg}'"));
-            break;
-        }
-    }
-
-    if let Some(err) = cli_err {
-        if mode == OutputMode::Json {
-            let val = JsonValue::from_pairs(vec![
-                ("status", JsonValue::String("error".to_owned())),
-                ("exit_code", JsonValue::Integer(2)),
-                ("error", JsonValue::String(err)),
-            ]);
-            println!("{}", val.to_pretty_string());
-        } else {
-            eprintln!("Error: {err}");
-        }
-        return 2;
-    }
+pub(crate) fn run_parsed(args: FixArgs) -> i32 {
+    let apply = if args.apply {
+        ApplyMode::Apply
+    } else {
+        ApplyMode::DryRun
+    };
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let pin_git = if args.pin_git {
+        PinGitMode::Pin
+    } else {
+        PinGitMode::Skip
+    };
+    let fix_overflow_checks = if args.fix_overflow_checks {
+        OverflowChecksMode::Fix
+    } else {
+        OverflowChecksMode::Skip
+    };
 
     let report = run_fix_with_options(&FixOptions {
-        cwd: resolve_cwd(cwd_arg.as_deref()),
+        cwd: resolve_cwd(args.cwd.as_deref()),
         apply,
-        resolve_wrapper,
+        resolve_wrapper: args.resolve_wrapper,
         pin_git,
         fix_overflow_checks,
     });

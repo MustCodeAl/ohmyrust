@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::audit_scope::Scope;
-use crate::cli::{ArgCursor, case_command_output, required_value};
+use crate::cli::args::PrescribeArgs;
+use crate::cli::{OutputMode, dispatch_subcommand, emit_case_output};
 use crate::investigate::{
     Case, DEFAULT_CONTEXT, InvestigationOptions, SCHEMA, ScopeFilter, get, read_json,
     run_investigate, strings, text,
@@ -452,66 +453,48 @@ pub fn format_prescribe_markdown(envelope: &JsonValue) -> String {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    case_command_output(
-        args,
-        "Usage: ohmyrust prescribe [--cwd DIR] [--case CASE_ID] [--severity error|warn] [--scope production|test|bench|example|build-script] [--diagnoses FILE.json] [--format human|json|markdown] [--json]",
-        |args| {
-            let mut opts = PrescriptionOptions {
-                cwd: PathBuf::from("."),
-                case: None,
-                diagnoses: None,
-                severity: None,
-                scope: None,
-            };
-            let mut markdown = false;
-            let mut format_json = false;
-            let mut cur = ArgCursor::new(args);
-            while let Some(arg) = cur.next_arg() {
-                if let Some(v) = required_value(&mut cur, arg, "--cwd")? {
-                    opts.cwd = v.into();
-                } else if let Some(v) = required_value(&mut cur, arg, "--case")? {
-                    opts.case = Some(v.to_owned());
-                } else if let Some(v) = required_value(&mut cur, arg, "--severity")? {
-                    opts.severity = Some(v.to_owned());
-                } else if let Some(v) = required_value(&mut cur, arg, "--scope")? {
-                    opts.scope = Some(v.to_owned());
-                } else if let Some(v) = required_value(&mut cur, arg, "--diagnoses")? {
-                    opts.diagnoses = Some(v.into());
-                } else if let Some(v) = required_value(&mut cur, arg, "--format")? {
-                    match v {
-                        "human" => {
-                            markdown = false;
-                            format_json = false;
-                        }
-                        "markdown" => {
-                            markdown = true;
-                            format_json = false;
-                        }
-                        "json" => {
-                            format_json = true;
-                            markdown = false;
-                        }
-                        other => {
-                            return Err(format!(
-                                "Unknown --format '{other}'; expected human, json, or markdown"
-                            ));
-                        }
-                    }
-                } else if arg != "--json" {
-                    return Err(format!("Unknown prescribe option: {arg}"));
+    dispatch_subcommand("prescribe", args)
+}
+
+pub(crate) fn run_parsed(args: PrescribeArgs) -> i32 {
+    let mode = if args.json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let result = (|| {
+        let mut markdown = false;
+        let mut format_json = false;
+        if let Some(v) = args.format.as_deref() {
+            match v {
+                "human" => {}
+                "markdown" => markdown = true,
+                "json" => format_json = true,
+                other => {
+                    return Err(format!(
+                        "Unknown --format '{other}'; expected human, json, or markdown"
+                    ));
                 }
             }
-            let (json, human) = run_prescribe(&opts)?;
-            let text = if format_json {
-                json.to_pretty_string()
-            } else if markdown {
-                format_prescribe_markdown(&json)
-            } else {
-                human
-            };
-            Ok((json, text, 0))
-        },
-    )
+        }
+        let opts = PrescriptionOptions {
+            cwd: args.cwd.unwrap_or_else(|| PathBuf::from(".")),
+            case: args.case,
+            diagnoses: args.diagnoses,
+            severity: args.severity,
+            scope: args.scope,
+        };
+        let (json, human) = run_prescribe(&opts)?;
+        let text = if format_json {
+            json.to_pretty_string()
+        } else if markdown {
+            format_prescribe_markdown(&json)
+        } else {
+            human
+        };
+        Ok((json, text, 0))
+    })();
+    emit_case_output(mode, result)
 }
 
 #[cfg(test)]

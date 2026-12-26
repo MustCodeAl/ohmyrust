@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::VERSION;
 use crate::audit::{AuditOptions, run_audit};
 use crate::clean::{CleanOptions, run_clean_with_options};
-use crate::cli::{ApplyMode, OverwriteMode, StrictMode};
+use crate::cli::args::{McpArgs, McpCommand};
+use crate::cli::{ApplyMode, OverwriteMode, StrictMode, dispatch_subcommand};
 use crate::deps::{DepsOptions, analyze_deps_with_options};
 use crate::doctor::run_doctor;
 use crate::fix::{FixOptions, OverflowChecksMode, PinGitMode, run_fix_with_options};
@@ -562,60 +563,32 @@ pub fn handle_mcp_request(line: &str) -> Option<String> {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    if args.first().map(String::as_str) == Some("install") {
-        let mut apply = ApplyMode::Apply;
-        let mut action = McpInstallAction::Install;
-        let mut scope = McpInstallScope::Detected;
-        let mut project_dir: Option<Option<PathBuf>> = None;
-        let mut target_name: Option<String> = None;
+    dispatch_subcommand("mcp", args)
+}
 
-        let mut idx = 1;
-        while idx < args.len() {
-            let arg = &args[idx];
-            if arg == "--help" || arg == "-h" {
-                println!(
-                    "Usage: ohmyrust mcp install [--project [dir]] [--target <name>] [--all] [--dry-run] [--uninstall]\n\n\
-                     Global targets:  claude, codex, gemini, antigravity, cursor, opencode\n\
-                     Project targets: claude, codex, cursor, opencode, copilot"
-                );
-                return 0;
-            } else if arg == "--dry-run" {
-                apply = ApplyMode::DryRun;
-            } else if arg == "--uninstall" {
-                action = McpInstallAction::Uninstall;
-            } else if arg == "--all" {
-                scope = McpInstallScope::All;
-            } else if arg == "--project" {
-                if idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
-                    project_dir = Some(Some(PathBuf::from(&args[idx + 1])));
-                    idx += 1;
-                } else {
-                    project_dir = Some(None);
-                }
-            } else if let Some(val) = arg.strip_prefix("--project=") {
-                project_dir = Some(Some(PathBuf::from(val)));
-            } else if arg == "--target" {
-                if idx + 1 < args.len() && !args[idx + 1].starts_with('-') {
-                    target_name = Some(args[idx + 1].clone());
-                    idx += 1;
-                } else {
-                    eprintln!("Error: --target requires a value");
-                    return 2;
-                }
-            } else if let Some(val) = arg.strip_prefix("--target=") {
-                if val.is_empty() {
-                    eprintln!("Error: --target requires a value");
-                    return 2;
-                }
-                target_name = Some(val.to_owned());
-            } else {
-                eprintln!("Error: unknown flag '{arg}'");
-                return 2;
-            }
-            idx += 1;
+pub(crate) fn run_parsed(args: McpArgs) -> i32 {
+    if let Some(McpCommand::Install(install)) = args.action {
+        let apply = if install.dry_run {
+            ApplyMode::DryRun
+        } else {
+            ApplyMode::Apply
+        };
+        let action = if install.uninstall {
+            McpInstallAction::Uninstall
+        } else {
+            McpInstallAction::Install
+        };
+        let scope = if install.all {
+            McpInstallScope::All
+        } else {
+            McpInstallScope::Detected
+        };
+        let project_dir: Option<Option<PathBuf>> = install.project.map(Some);
+        if install.target.as_deref() == Some("") {
+            eprintln!("Error: --target requires a value");
+            return 2;
         }
-
-        return run_mcp_install(project_dir, target_name.as_deref(), scope, action, apply);
+        return run_mcp_install(project_dir, install.target.as_deref(), scope, action, apply);
     }
 
     let stdin = io::stdin();

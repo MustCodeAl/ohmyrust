@@ -1,8 +1,7 @@
-use std::path::Path;
-
 use crate::audit::{AuditOptions, AuditReport, RULES, Severity, run_audit};
 use crate::audit_scope::Scope;
-use crate::cli::{ArgCursor, StrictMode, push_csv, required_value};
+use crate::cli::args::AuditArgs;
+use crate::cli::{StrictMode, dispatch_subcommand};
 use crate::fs_util::{resolve_cwd, sanitize_terminal_text, write_stdout_line};
 use crate::json::JsonValue;
 
@@ -272,131 +271,85 @@ fn format_summary(rows: &[RuleSummary<'_>]) -> Vec<String> {
 }
 
 pub fn run_cli(args: &[String]) -> i32 {
-    let mut cwd = resolve_cwd(None);
-    let mut format = AuditFormat::Human;
-    let mut strict = StrictMode::Normal;
-    let mut list_rules = false;
-    let mut min_score: Option<u32> = None;
-    let mut min_normalized_score: Option<u32> = None;
-    let mut exclude = Vec::new();
-    let mut rules_filter = Vec::new();
-    let mut changed_only = false;
-    let mut summary = false;
+    dispatch_subcommand("audit", args)
+}
 
-    let mut cur = ArgCursor::new(args);
+pub(crate) fn run_parsed(args: AuditArgs) -> i32 {
+    let cwd = resolve_cwd(args.cwd.as_deref());
+    let strict = if args.strict {
+        StrictMode::Strict
+    } else {
+        StrictMode::Normal
+    };
+    let list_rules = args.list_rules;
+    let changed_only = args.changed;
+    let summary = args.summary;
+    let exclude: Vec<String> = args
+        .exclude
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let rules_filter: Vec<String> = args
+        .rule
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+
     let mut cli_err: Option<String> = None;
-    while let Some(arg) = cur.next_arg() {
-        if arg == "-h" || arg == "--help" {
-            println!(
-                "Usage: ohmyrust audit [--cwd <dir>] [--strict] [--changed] [--list-rules] [--format human|json|github|sarif] [--min-score <0-100>] [--min-normalized-score <0-100>] [--exclude <csv>] [--rule <csv>] [--summary]"
-            );
-            return 0;
-        } else if arg == "--json" {
-            format = AuditFormat::Json;
-        } else if arg == "--strict" {
-            strict = StrictMode::Strict;
-        } else if arg == "--changed" {
-            changed_only = true;
-        } else if arg == "--summary" {
-            summary = true;
-        } else if arg == "--list-rules" {
-            list_rules = true;
-        } else {
-            match required_value(&mut cur, arg, "--format") {
-                Ok(Some(val)) => {
-                    format = match val {
-                        "human" => AuditFormat::Human,
-                        "json" => AuditFormat::Json,
-                        "github" => AuditFormat::Github,
-                        "sarif" => AuditFormat::Sarif,
-                        _ => {
-                            cli_err = Some(format!(
-                                "Invalid --format '{val}'. Valid: human, json, github, sarif"
-                            ));
-                            break;
-                        }
-                    };
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
+    let format = if args.json {
+        AuditFormat::Json
+    } else {
+        match args.format.as_deref() {
+            None | Some("human") => AuditFormat::Human,
+            Some("json") => AuditFormat::Json,
+            Some("github") => AuditFormat::Github,
+            Some("sarif") => AuditFormat::Sarif,
+            Some(val) => {
+                cli_err = Some(format!(
+                    "Invalid --format '{val}'. Valid: human, json, github, sarif"
+                ));
+                AuditFormat::Human
             }
-            match required_value(&mut cur, arg, "--min-score") {
-                Ok(Some(val)) => {
-                    let Ok(s) = val.parse::<u32>() else {
-                        cli_err = Some(format!("Invalid --min-score '{val}'"));
-                        break;
-                    };
-                    min_score = Some(s.min(100));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--min-normalized-score") {
-                Ok(Some(val)) => {
-                    let Ok(s) = val.parse::<u32>() else {
-                        cli_err = Some(format!("Invalid --min-normalized-score '{val}'"));
-                        break;
-                    };
-                    if s > 100 {
-                        cli_err = Some(format!(
-                            "Invalid --min-normalized-score '{val}': must be between 0 and 100"
-                        ));
-                        break;
-                    }
-                    min_normalized_score = Some(s);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--cwd") {
-                Ok(Some(val)) => {
-                    cwd = resolve_cwd(Some(Path::new(val)));
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--exclude") {
-                Ok(Some(val)) => {
-                    push_csv(&mut exclude, val);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            match required_value(&mut cur, arg, "--rule") {
-                Ok(Some(val)) => {
-                    push_csv(&mut rules_filter, val);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    cli_err = Some(err);
-                    break;
-                }
-            }
-            cli_err = Some(format!("Unknown argument '{arg}'"));
-            break;
         }
-    }
+    };
+
+    let min_score = if cli_err.is_none() {
+        match args.min_score.as_deref() {
+            Some(val) => match val.parse::<u32>() {
+                Ok(s) => Some(s.min(100)),
+                Err(_) => {
+                    cli_err = Some(format!("Invalid --min-score '{val}'"));
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let min_normalized_score = if cli_err.is_none() {
+        match args.min_normalized_score.as_deref() {
+            Some(val) => match val.parse::<u32>() {
+                Ok(s) if s <= 100 => Some(s),
+                Ok(_) => {
+                    cli_err = Some(format!(
+                        "Invalid --min-normalized-score '{val}': must be between 0 and 100"
+                    ));
+                    None
+                }
+                Err(_) => {
+                    cli_err = Some(format!("Invalid --min-normalized-score '{val}'"));
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
 
     if let Some(err) = cli_err {
         if format == AuditFormat::Json {

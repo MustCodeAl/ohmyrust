@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::crate_totals;
-use crate::cli::{ArgCursor, StrictMode, required_value};
+use crate::cli::StrictMode;
 use crate::fs_util::resolve_cwd;
 use crate::json::JsonValue;
 
@@ -28,38 +28,30 @@ pub(super) fn read_report(path: &Path) -> Result<(f64, BTreeMap<String, f64>), S
         .ok_or_else(|| format!("Invalid Cargo timing report: {}", path.display()))
 }
 
-pub(super) fn run(args: &[String]) -> Result<(JsonValue, String, i32), String> {
-    let mut cur = ArgCursor::new(args);
-    let mut paths = None;
-    let mut limit = None;
-    let mut cwd = None;
-    while let Some(arg) = cur.next_arg() {
-        if arg == "--json" {
-            continue;
-        } else if arg == "--diff" && paths.is_none() {
-            paths = Some(
-                cur.take_optional_positional()
-                    .zip(cur.take_optional_positional())
-                    .ok_or("--diff requires <base.html> <head.html>")?,
-            );
-        } else if let Some(dir) = required_value(&mut cur, arg, "--cwd")? {
-            cwd = Some(Path::new(dir));
-        } else if let Some(raw) = required_value(&mut cur, arg, "--max-regression-pct")? {
-            limit = Some(
-                raw.parse::<f64>()
-                    .ok()
-                    .filter(|n| n.is_finite() && *n >= 0.0)
-                    .ok_or("--max-regression-pct requires a non-negative finite number")?,
-            );
+pub(super) fn run_parsed(
+    cwd: Option<&Path>,
+    paths: &[PathBuf],
+    max_regression_pct: Option<&str>,
+) -> Result<(JsonValue, String, i32), String> {
+    if paths.len() != 2 {
+        return Err(if paths.is_empty() {
+            "--max-regression-pct requires --diff".to_owned()
         } else {
-            return Err(format!("Unexpected argument '{arg}' with --diff"));
-        }
+            "--diff requires <base.html> <head.html>".to_owned()
+        });
     }
-
-    let (base, head) = paths.ok_or("--max-regression-pct requires --diff")?;
+    let limit = match max_regression_pct {
+        Some(raw) => Some(
+            raw.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or("--max-regression-pct requires a non-negative finite number")?,
+        ),
+        None => None,
+    };
     let cwd = resolve_cwd(cwd);
-    let (before, base_units) = read_report(&cwd.join(base))?;
-    let (after, head_units) = read_report(&cwd.join(head))?;
+    let (before, base_units) = read_report(&cwd.join(&paths[0]))?;
+    let (after, head_units) = read_report(&cwd.join(&paths[1]))?;
     let mut deltas = head_units;
     for (name, secs) in base_units {
         *deltas.entry(name).or_default() -= secs;
