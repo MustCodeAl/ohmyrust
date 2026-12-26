@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::cli::{ArgCursor, OutputMode, cli_error, required_value};
 use crate::fs_util::{probe_command, resolve_cwd, run_command_with_timeout};
 use crate::json::{JsonValue, parse_json};
+use crate::toml_util::strip_toml_quotes;
 
 #[derive(Debug, Clone)]
 pub struct DuplicateCrate {
@@ -38,17 +39,6 @@ pub struct DepsReport {
     pub total_packages: usize,
     pub duplicates: Vec<DuplicateCrate>,
     pub recommendations: Vec<String>,
-}
-
-fn strip_toml_quotes(val: &str) -> Option<&str> {
-    let trimmed = val.trim();
-    if let Some(rest) = trimmed.strip_prefix('"') {
-        rest.split('"').next()
-    } else if let Some(rest) = trimmed.strip_prefix('\'') {
-        rest.split('\'').next()
-    } else {
-        None
-    }
 }
 
 #[derive(Debug, Clone, Default)]

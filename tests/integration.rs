@@ -3634,3 +3634,237 @@ fn clean_analyze_reports_stale_dep_info_without_removing_files() {
     assert!(!run(&["--apply"]).status.success());
     assert!(deps.join("libdemo_util-abc.rlib").exists());
 }
+
+#[test]
+fn doctor_detects_mbx_mise_and_reports_conflicts_cleanly() {
+    let dir = TempGuard(temp_dir("doctor-mbx"));
+    fs::write(
+        dir.0.join("Cargo.toml"),
+        "[package]\nname = \"mbx-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    fs::write(
+        dir.0.join("mise.toml"),
+        "[tools]\nrust = { version = \"1.100\", mr_boxington = true }\n",
+    )
+    .expect("write mise.toml");
+
+    // 1. Active mbx via mise.toml without conflicting RUSTC_WRAPPER or CARGO_TARGET_DIR => no conflict.
+    let bin = ohmyrust_bin();
+    let clean_out = Command::new(&bin)
+        .args(["doctor", "--cwd", dir.0.to_str().unwrap_or("."), "--json"])
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("MBX_CARGO_SHIM_MODE")
+        .env("MISE_YES", "1")
+        .env("MISE_TRUSTED_CONFIG_PATHS", &dir.0)
+        .output()
+        .expect("run doctor clean mbx");
+    let clean_text = String::from_utf8(clean_out.stdout).expect("utf8");
+    let clean_json = ohmyrust::json::parse_json(&clean_text).expect("parse doctor json");
+    let clean_obj = clean_json.as_object().expect("doctor object");
+    let clean_proj = clean_obj
+        .get("project")
+        .and_then(ohmyrust::json::JsonValue::as_object)
+        .expect("project object");
+    assert!(
+        matches!(
+            clean_proj.get("rustc_wrapper_conflict"),
+            Some(ohmyrust::json::JsonValue::Bool(false))
+        ),
+        "{clean_text}"
+    );
+    let mbx_obj = clean_proj
+        .get("mbx")
+        .and_then(ohmyrust::json::JsonValue::as_object)
+        .expect("project.mbx object");
+    assert!(
+        matches!(
+            mbx_obj.get("conflicts"),
+            Some(ohmyrust::json::JsonValue::Array(items)) if items.is_empty()
+        ),
+        "{clean_text}"
+    );
+    let clean_blocking = clean_obj
+        .get("blocking")
+        .and_then(|v| match v {
+            ohmyrust::json::JsonValue::Array(items) => Some(items),
+            _ => None,
+        })
+        .expect("blocking array");
+    assert!(
+        !clean_blocking.iter().any(|item| {
+            item.as_str().is_some_and(|s| {
+                s.contains("RUSTC_WRAPPER")
+                    || s.contains("mr-boxington")
+                    || s.contains("CARGO_TARGET_DIR")
+            })
+        }),
+        "clean mbx setup must not emit wrapper/target-dir blocking errors: {clean_text}"
+    );
+    assert!(
+        matches!(
+            mbx_obj.get("active"),
+            Some(ohmyrust::json::JsonValue::Bool(true))
+        ),
+        "{clean_text}"
+    );
+    assert!(
+        matches!(
+            mbx_obj.get("mise_configured"),
+            Some(ohmyrust::json::JsonValue::Bool(true))
+        ),
+        "{clean_text}"
+    );
+    let build_and_cache = clean_obj
+        .get("tooling")
+        .and_then(ohmyrust::json::JsonValue::as_object)
+        .and_then(|t| t.get("build_and_cache"))
+        .and_then(ohmyrust::json::JsonValue::as_object)
+        .expect("tooling.build_and_cache");
+    assert!(build_and_cache.contains_key("mbx"), "{clean_text}");
+    let degraded = clean_obj
+        .get("degraded")
+        .and_then(|v| match v {
+            ohmyrust::json::JsonValue::Array(items) => Some(items),
+            _ => None,
+        })
+        .expect("degraded array");
+    for superseded in [
+        "build_and_cache.kache",
+        "build_and_cache.sccache",
+        "build_and_cache.cargo_steward",
+        "build_and_cache.cargo_gc",
+    ] {
+        assert!(
+            !degraded
+                .iter()
+                .any(|item| item.as_str() == Some(superseded)),
+            "superseded tool {superseded} should not appear in degraded when mbx is active: {clean_text}"
+        );
+    }
+
+    // 2. Adding cargo-steward in .cargo/config.toml conflicts with active mbx => exit 2.
+    fs::create_dir_all(dir.0.join(".cargo")).expect("mkdir .cargo");
+    fs::write(
+        dir.0.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"cargo-steward\"\n",
+    )
+    .expect("write .cargo/config.toml");
+    let conflict_out = Command::new(&bin)
+        .args(["doctor", "--cwd", dir.0.to_str().unwrap_or("."), "--json"])
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("CARGO_TARGET_DIR")
+        .env("MISE_YES", "1")
+        .env("MISE_TRUSTED_CONFIG_PATHS", &dir.0)
+        .output()
+        .expect("run doctor conflict");
+    assert_eq!(conflict_out.status.code(), Some(2));
+    let conflict_text = String::from_utf8(conflict_out.stdout).expect("utf8");
+    assert!(conflict_text.contains("cargo-steward"), "{conflict_text}");
+    assert!(
+        conflict_text.contains("\"rustc_wrapper_conflict\": true"),
+        "{conflict_text}"
+    );
+
+    // 3. `fix --apply --resolve-wrapper mbx` clears rustc-wrapper and resolves the conflict.
+    let fix_rep = run_fix_with_options(&FixOptions {
+        cwd: dir.0.clone(),
+        apply: ApplyMode::Apply,
+        resolve_wrapper: Some("mbx".to_owned()),
+        pin_git: PinGitMode::Skip,
+        fix_overflow_checks: OverflowChecksMode::Skip,
+    });
+    assert!(
+        fix_rep
+            .steps
+            .iter()
+            .any(|s| s.name == "resolve_wrapper" && s.status == "pass"),
+        "{:?}",
+        fix_rep.steps
+    );
+    let cfg_after = fs::read_to_string(dir.0.join(".cargo/config.toml")).expect("read config");
+    assert!(!cfg_after.contains("rustc-wrapper"), "{cfg_after}");
+
+    // 4. Manual CARGO_TARGET_DIR alongside active mbx triggers a blocking conflict.
+    let target_dir_out = Command::new(&bin)
+        .args(["doctor", "--cwd", dir.0.to_str().unwrap_or("."), "--json"])
+        .env_remove("RUSTC_WRAPPER")
+        .env("CARGO_TARGET_DIR", dir.0.join("manual-shared-target"))
+        .env("MISE_YES", "1")
+        .env("MISE_TRUSTED_CONFIG_PATHS", &dir.0)
+        .output()
+        .expect("run doctor target-dir conflict");
+    assert_eq!(target_dir_out.status.code(), Some(2));
+    let target_dir_text = String::from_utf8(target_dir_out.stdout).expect("utf8");
+    assert!(
+        target_dir_text.contains("CARGO_TARGET_DIR"),
+        "{target_dir_text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_and_analyze_handle_mbx_managed_target_symlink_safely() {
+    let root = TempGuard(temp_dir("clean-mbx-int"));
+    let managed = root.0.join("Library/Caches/mbx/targets/v1/9569bb1c");
+    let deps = managed.join("debug/deps");
+    fs::create_dir_all(&deps).expect("mkdir managed deps");
+    fs::write(deps.join("libdemo-123.rlib"), vec![0_u8; 524_288]).expect("write rlib");
+
+    let project = root.0.join("repo");
+    fs::create_dir_all(&project).expect("mkdir repo");
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("write Cargo.toml");
+    std::os::unix::fs::symlink(&managed, project.join("target")).expect("symlink target");
+
+    let bin = ohmyrust_bin();
+    let clean_out = Command::new(&bin)
+        .args([
+            "clean",
+            "--cwd",
+            project.to_str().unwrap_or("."),
+            "--apply",
+            "--json",
+        ])
+        .output()
+        .expect("run clean --apply on mbx symlink");
+    assert!(clean_out.status.success());
+    let clean_text = String::from_utf8(clean_out.stdout).expect("utf8");
+    assert!(
+        clean_text.contains("\"strategy\": \"mbx-managed\""),
+        "{clean_text}"
+    );
+    assert!(
+        clean_text.contains("\"target_symlink_managed_by_mbx\": true"),
+        "{clean_text}"
+    );
+    assert!(clean_text.contains("mbx clean"), "{clean_text}");
+    assert!(clean_text.contains("mbx gc"), "{clean_text}");
+    assert!(
+        fs::symlink_metadata(project.join("target")).is_ok_and(|m| m.file_type().is_symlink()),
+        "mbx symlink must remain intact"
+    );
+    assert!(deps.join("libdemo-123.rlib").exists());
+
+    let analyze_out = Command::new(&bin)
+        .args([
+            "clean",
+            "--analyze",
+            "--cwd",
+            project.to_str().unwrap_or("."),
+            "--json",
+        ])
+        .output()
+        .expect("run clean --analyze on mbx symlink");
+    assert!(analyze_out.status.success());
+    let analyze_text = String::from_utf8(analyze_out.stdout).expect("utf8");
+    assert!(
+        analyze_text.contains("\"target_symlink_managed_by_mbx\": true"),
+        "{analyze_text}"
+    );
+    assert!(analyze_text.contains("libdemo-123.rlib"), "{analyze_text}");
+}

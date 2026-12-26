@@ -221,7 +221,9 @@ pub(crate) fn tools_list() -> JsonValue {
                     ("apply", prop_bool("Apply fixes (default false = dry-run)")),
                     (
                         "resolve_wrapper",
-                        prop_str("Keep single RUSTC_WRAPPER (kache, sccache, cargo-steward)"),
+                        prop_str(
+                            "Keep single RUSTC_WRAPPER (kache, sccache, cargo-steward) or clear rustc-wrapper for mbx",
+                        ),
                     ),
                     (
                         "pin_git",
@@ -309,7 +311,7 @@ pub(crate) fn tools_list() -> JsonValue {
         ),
         tool_def(
             "ohmyrust_clean",
-            "Measure ./target size and compact stale artifacts.",
+            "Measure ./target size and compact stale artifacts (preserves mbx-managed target symlinks).",
             schema_props(
                 vec![
                     ("cwd", prop_str("Target project directory")),

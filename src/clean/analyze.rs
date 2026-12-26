@@ -6,6 +6,7 @@ use crate::cli::{ArgCursor, required_value};
 use crate::deps::locked_versions;
 use crate::fs_util::resolve_cwd;
 use crate::json::JsonValue;
+use crate::mbx::{TargetKind, inspect_target_link};
 
 #[derive(Debug, Clone)]
 struct Artifact {
@@ -187,9 +188,27 @@ fn as_i64(value: u64) -> JsonValue {
 
 fn analyze(cwd: &Path, top: usize) -> Result<(JsonValue, String), String> {
     let target = cwd.join("target");
-    let target_exists = super::is_real_dir(&target);
-    let artifacts = walk_target(&target)?;
-    let all_artifacts = artifacts.clone();
+    let (walk_root_owned, target_exists, mbx_symlink) = match inspect_target_link(cwd) {
+        TargetKind::MbxManagedSymlink {
+            link_target,
+            resolved_target,
+            target_exists,
+        } => (
+            Some(resolved_target),
+            target_exists,
+            Some(link_target.to_string_lossy().into_owned()),
+        ),
+        TargetKind::RealDir => (None, true, None),
+        TargetKind::Missing | TargetKind::OtherSymlink { .. } | TargetKind::OtherFile => {
+            (None, false, None)
+        }
+    };
+    let walk_root = walk_root_owned.as_deref().unwrap_or(&target);
+    let artifacts = if target_exists {
+        walk_target(walk_root)?
+    } else {
+        Vec::new()
+    };
     let mut totals = BTreeMap::from([
         ("deps", 0_u64),
         ("incremental", 0_u64),
@@ -206,6 +225,7 @@ fn analyze(cwd: &Path, top: usize) -> Result<(JsonValue, String), String> {
         }
         total_bytes = total_bytes.saturating_add(artifact.bytes);
     }
+    let stale = stale_crates(walk_root, &artifacts, cwd);
     let mut largest = artifacts;
     largest.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     largest.truncate(top);
@@ -220,28 +240,26 @@ fn analyze(cwd: &Path, top: usize) -> Result<(JsonValue, String), String> {
             .iter()
             .map(|artifact| {
                 JsonValue::from_pairs(vec![
-                    ("path", JsonValue::String(artifact.path.clone())),
+                    ("path", JsonValue::String(artifact.path.to_owned())),
                     ("bytes", as_i64(artifact.bytes)),
                 ])
             })
             .collect(),
     );
-    let stale = stale_crates(&target, &all_artifacts, cwd);
     let stale_json = JsonValue::Array(
         stale
             .iter()
             .map(|entry| {
                 JsonValue::from_pairs(vec![
-                    ("name", JsonValue::String(entry.name.clone())),
-                    ("version", JsonValue::String(entry.version.clone())),
+                    ("name", JsonValue::String(entry.name.to_owned())),
+                    ("version", JsonValue::String(entry.version.to_owned())),
                     (
                         "active_versions",
                         JsonValue::Array(
                             entry
                                 .active_versions
                                 .iter()
-                                .cloned()
-                                .map(JsonValue::String)
+                                .map(|v| JsonValue::String(v.to_owned()))
                                 .collect(),
                         ),
                     ),
@@ -255,12 +273,26 @@ fn analyze(cwd: &Path, top: usize) -> Result<(JsonValue, String), String> {
             JsonValue::String(target.to_string_lossy().into_owned()),
         ),
         ("target_exists", JsonValue::Bool(target_exists)),
+        (
+            "target_symlink_managed_by_mbx",
+            JsonValue::Bool(mbx_symlink.is_some()),
+        ),
+        (
+            "target_symlink",
+            mbx_symlink
+                .as_deref()
+                .map_or(JsonValue::Null, |link| JsonValue::String(link.to_owned())),
+        ),
         ("total_bytes", as_i64(total_bytes)),
         ("categories", category_json),
         ("top_artifacts", top_json),
         ("stale_crates", stale_json),
     ]);
-    let mut text = format!("target/ disk usage: {} bytes\n", total_bytes);
+    let mut text = if let Some(link) = &mbx_symlink {
+        format!("target/ (mbx-managed -> {link}) disk usage: {total_bytes} bytes\n")
+    } else {
+        format!("target/ disk usage: {total_bytes} bytes\n")
+    };
     for (name, bytes) in totals {
         text.push_str(&format!("  {name:<12} {bytes:>12} bytes\n"));
     }

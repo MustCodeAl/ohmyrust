@@ -6,6 +6,7 @@ use crate::fs_util::{
     dir_size_bytes, head_chars, probe_command, resolve_cwd, run_command_with_timeout,
 };
 use crate::json::JsonValue;
+use crate::mbx::{TargetKind, inspect_target_link};
 
 #[derive(Debug, Clone)]
 pub struct CleanOptions {
@@ -50,6 +51,9 @@ pub struct CleanReport {
     pub exit_code: i32,
     pub cwd: PathBuf,
     pub target_exists: bool,
+    pub target_is_symlink: bool,
+    pub target_symlink_managed_by_mbx: bool,
+    pub target_symlink: Option<String>,
     pub target_mb_before: f64,
     pub target_mb_after: f64,
     pub threshold_mb: f64,
@@ -177,6 +181,91 @@ pub fn run_clean_with_options(opts: &CleanOptions) -> CleanReport {
         0.0
     };
     let target_dir = cwd.join("target");
+    let target_kind = inspect_target_link(&cwd);
+    let is_apply = opts.apply == ApplyMode::Apply;
+
+    match target_kind {
+        TargetKind::MbxManagedSymlink {
+            link_target,
+            resolved_target,
+            target_exists: resolved_exists,
+        } => {
+            let link_display = link_target.to_string_lossy().into_owned();
+            let size_before = if resolved_exists {
+                dir_size_bytes(&resolved_target)
+            } else {
+                0
+            };
+            let mb_before = bytes_to_mb(size_before);
+            let output = if is_apply {
+                format!(
+                    "Preserved mbx-managed symlink ./target -> {link_display} ({mb_before} MB). Run 'mbx clean' to clean this workspace's managed target or 'mbx gc --dry-run' / 'mbx gc' to prune the shared cache."
+                )
+            } else {
+                format!(
+                    "Detected mbx-managed symlink ./target -> {link_display} ({mb_before} MB). Direct deletion is skipped to avoid breaking mbx management; use 'mbx clean' or 'mbx gc --dry-run'."
+                )
+            };
+            return CleanReport {
+                status: "ok".to_owned(),
+                exit_code: 0,
+                cwd,
+                target_exists: resolved_exists,
+                target_is_symlink: true,
+                target_symlink_managed_by_mbx: true,
+                target_symlink: Some(link_display),
+                target_mb_before: mb_before,
+                target_mb_after: mb_before,
+                threshold_mb,
+                strategy: "mbx-managed".to_owned(),
+                applied: false,
+                older_than_days: opts.older_than_days,
+                pruned_paths: Vec::new(),
+                recommendation: Some(
+                    "Use 'mbx clean' (this workspace) or 'mbx gc --dry-run' / 'mbx gc' (shared cache budget) instead of removing an mbx-managed ./target symlink."
+                        .to_owned(),
+                ),
+                action_result: Some(CleanActionResult {
+                    exit_code: 0,
+                    output,
+                }),
+            };
+        }
+        TargetKind::OtherSymlink {
+            link_target,
+            target_exists: resolved_exists,
+            ..
+        } => {
+            let link_display = link_target.to_string_lossy().into_owned();
+            return CleanReport {
+                status: "ok".to_owned(),
+                exit_code: 0,
+                cwd,
+                target_exists: resolved_exists,
+                target_is_symlink: true,
+                target_symlink_managed_by_mbx: false,
+                target_symlink: Some(link_display.clone()),
+                target_mb_before: 0.0,
+                target_mb_after: 0.0,
+                threshold_mb,
+                strategy: "skipped-symlink".to_owned(),
+                applied: false,
+                older_than_days: opts.older_than_days,
+                pruned_paths: Vec::new(),
+                recommendation: Some(format!(
+                    "./target is a symlink (-> {link_display}); skipped to avoid mutating external directories."
+                )),
+                action_result: Some(CleanActionResult {
+                    exit_code: 0,
+                    output: format!(
+                        "Skipped symlink ./target -> {link_display} without modifying the link or its target."
+                    ),
+                }),
+            };
+        }
+        TargetKind::RealDir | TargetKind::Missing | TargetKind::OtherFile => {}
+    }
+
     let exists = is_real_dir(&target_dir);
     let size_before = if exists {
         dir_size_bytes(&target_dir)
@@ -189,7 +278,6 @@ pub fn run_clean_with_options(opts: &CleanOptions) -> CleanReport {
     let has_cargo_gc = !use_targeted && probe_command("cargo", &["gc", "--version"]).is_some();
     let has_cargo_steward =
         !use_targeted && probe_command("cargo", &["steward", "--version"]).is_some();
-    let is_apply = opts.apply == ApplyMode::Apply;
 
     let mut strategy = "none".to_owned();
     let mut action_result = None;
@@ -324,7 +412,7 @@ pub fn run_clean_with_options(opts: &CleanOptions) -> CleanReport {
     let exit_code = if action_failed { 2 } else { 0 };
     let recommendation = if strategy == "none" && exists {
         Some(
-            "Install cargo-gc (single repo) or cargo-steward (multi-worktree) to keep ./target bounded."
+            "Install mbx (mr-boxington), cargo-gc (single repo), or cargo-steward (multi-worktree) to keep ./target bounded."
                 .to_owned(),
         )
     } else {
@@ -336,6 +424,9 @@ pub fn run_clean_with_options(opts: &CleanOptions) -> CleanReport {
         exit_code,
         cwd,
         target_exists: exists,
+        target_is_symlink: false,
+        target_symlink_managed_by_mbx: false,
+        target_symlink: None,
         target_mb_before: mb_before,
         target_mb_after: mb_after,
         threshold_mb,
@@ -358,6 +449,18 @@ impl CleanReport {
                 JsonValue::String(self.cwd.to_string_lossy().into_owned()),
             ),
             ("target_exists", JsonValue::Bool(self.target_exists)),
+            ("target_is_symlink", JsonValue::Bool(self.target_is_symlink)),
+            (
+                "target_symlink_managed_by_mbx",
+                JsonValue::Bool(self.target_symlink_managed_by_mbx),
+            ),
+            (
+                "target_symlink",
+                match &self.target_symlink {
+                    Some(link) => JsonValue::String(link.clone()),
+                    None => JsonValue::Null,
+                },
+            ),
             ("target_mb_before", JsonValue::Number(self.target_mb_before)),
             ("target_mb_after", JsonValue::Number(self.target_mb_after)),
             ("threshold_mb", JsonValue::Number(self.threshold_mb)),
@@ -548,5 +651,55 @@ mod tests {
         assert!(!root.join("target/release").exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_preserves_mbx_managed_target_symlink_even_with_apply() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let unique = format!("ohmyrust-clean-mbx-symlink-{}-{seq}", std::process::id());
+        let root = std::env::temp_dir().join(unique);
+        if root.exists() {
+            std::fs::remove_dir_all(&root).expect("cleanup stale temp dir");
+        }
+        let managed = root.join("Caches/mbx/targets/v1/abc12345");
+        let inc_dir = managed.join("debug/incremental/session");
+        assert!(std::fs::create_dir_all(&inc_dir).is_ok());
+        assert!(std::fs::write(inc_dir.join("blob.bin"), vec![0_u8; 524_288]).is_ok());
+
+        let project = root.join("project");
+        assert!(std::fs::create_dir_all(&project).is_ok());
+        assert!(std::os::unix::fs::symlink(&managed, project.join("target")).is_ok());
+
+        let report = run_clean_with_options(&CleanOptions {
+            cwd: Some(project.clone()),
+            apply: ApplyMode::Apply,
+            release: true,
+            all_targets: true,
+            ..CleanOptions::default()
+        });
+        assert_eq!(report.status, "ok");
+        assert_eq!(report.exit_code, 0);
+        assert_eq!(report.strategy, "mbx-managed");
+        assert!(report.target_exists);
+        assert!(report.target_is_symlink);
+        assert!(report.target_symlink_managed_by_mbx);
+        assert!(report.target_mb_before >= 0.49);
+        assert!(!report.applied);
+        assert!(
+            report
+                .recommendation
+                .as_deref()
+                .is_some_and(|r| r.contains("mbx clean") && r.contains("mbx gc"))
+        );
+        assert!(
+            std::fs::symlink_metadata(project.join("target"))
+                .is_ok_and(|m| m.file_type().is_symlink())
+        );
+        assert!(inc_dir.join("blob.bin").exists());
+
+        std::fs::remove_dir_all(&root).expect("cleanup temp dir");
     }
 }

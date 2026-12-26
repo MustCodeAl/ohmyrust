@@ -1,3 +1,15 @@
+/// Extract the inner text of a leading single- or double-quoted TOML string literal.
+pub(crate) fn strip_toml_quotes(val: &str) -> Option<&str> {
+    let trimmed = val.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next()
+    } else if let Some(rest) = trimmed.strip_prefix('\'') {
+        rest.split('\'').next()
+    } else {
+        None
+    }
+}
+
 /// Count unquoted `open` and `close` delimiters on one TOML line.
 ///
 /// Characters inside basic (`"..."`) and literal (`'...'`) strings are skipped,

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use crate::cli::{ArgCursor, OutputMode, cli_error, required_value};
 use crate::fs_util::{home_dir, probe_command, resolve_cwd};
 use crate::json::{JsonValue, parse_json};
+pub use crate::mbx::{MbxInspection, WrapperSource};
+use crate::mbx::{inspect_mbx, is_mbx_rustc_wrapper, is_superseded_by_mbx, probe_mbx_doctor};
 
 #[derive(Debug, Clone)]
 pub struct ToolStatus {
@@ -78,12 +80,6 @@ fn format_optional_tool(name: &str, info: &ToolStatus) -> String {
 }
 
 #[derive(Debug, Clone)]
-pub struct WrapperSource {
-    pub source: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct ProjectInspection {
     pub cwd: PathBuf,
     pub is_rust_project: bool,
@@ -100,6 +96,7 @@ pub struct ProjectInspection {
     pub project_memory: Option<JsonValue>,
     pub rustc_wrappers: Vec<WrapperSource>,
     pub rustc_wrapper_conflict: bool,
+    pub mbx: MbxInspection,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +109,38 @@ pub struct DoctorReport {
     pub blocking: Vec<String>,
     pub degraded: Vec<String>,
     pub recommendations: Vec<String>,
+}
+
+fn external_wrapper_names(wrappers: &[WrapperSource]) -> BTreeSet<String> {
+    wrappers
+        .iter()
+        .filter(|w| !is_mbx_rustc_wrapper(&w.value))
+        .map(|w| {
+            w.value
+                .trim()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(w.value.as_str())
+                .to_owned()
+        })
+        .collect()
+}
+
+fn collect_degraded_tools(
+    tooling: &[(&'static str, Vec<(&'static str, ToolStatus)>)],
+    cache_mode: hints::CacheHintMode,
+) -> Vec<String> {
+    let mut degraded = Vec::new();
+    for (group, tools) in tooling {
+        for (name, info) in tools {
+            if !info.installed
+                && !(cache_mode == hints::CacheHintMode::MbxActive && is_superseded_by_mbx(name))
+            {
+                degraded.push(format!("{group}.{name}"));
+            }
+        }
+    }
+    degraded
 }
 
 fn read_text_safe(path: &Path) -> Option<String> {
@@ -246,17 +275,14 @@ pub fn inspect_project(cwd: &Path) -> ProjectInspection {
         });
     }
 
-    let unique_wrappers: BTreeSet<String> = wrapper_sources
-        .iter()
-        .map(|w| {
-            Path::new(&w.value)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(w.value.as_str())
-                .to_owned()
-        })
-        .collect();
-    let wrapper_conflict = unique_wrappers.len() > 1;
+    let mbx = inspect_mbx(
+        cwd,
+        &wrapper_sources,
+        project_cargo_config.as_deref(),
+        home_cargo_config.as_deref(),
+    );
+    let unique_wrappers = external_wrapper_names(&wrapper_sources);
+    let wrapper_conflict = unique_wrappers.len() > 1 || (mbx.active && !unique_wrappers.is_empty());
 
     let workflows_dir = cwd.join(".github").join("workflows");
     let mut ci_cache = None;
@@ -273,6 +299,11 @@ pub fn inspect_project(cwd: &Path) -> ProjectInspection {
                 }
                 if content.contains("kunobi-ninja/kache-action") {
                     ci_cache = Some("kunobi-ninja/kache-action".to_owned());
+                }
+                if ci_cache.is_none()
+                    && (content.contains("mr-boxington") || content.contains("mr_boxington"))
+                {
+                    ci_cache = Some("mr-boxington".to_owned());
                 }
             }
         }
@@ -299,141 +330,32 @@ pub fn inspect_project(cwd: &Path) -> ProjectInspection {
         project_memory,
         rustc_wrappers: wrapper_sources,
         rustc_wrapper_conflict: wrapper_conflict,
+        mbx,
     }
 }
 
 pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
     let cwd = resolve_cwd(cwd_opt);
 
-    let probe_specs: &[(&str, &str, &str, &[&str])] = &[
-        ("core", "rustc", "rustc", &["--version"]),
-        ("core", "cargo", "cargo", &["--version"]),
-        ("core", "rustfmt", "rustfmt", &["--version"]),
-        ("core", "clippy", "cargo", &["clippy", "--version"]),
-        ("build_and_cache", "kache", "kache", &["--version"]),
-        ("build_and_cache", "cargo_gc", "cargo", &["gc", "--version"]),
-        (
-            "build_and_cache",
-            "cargo_steward",
-            "cargo",
-            &["steward", "--version"],
-        ),
-        (
-            "build_and_cache",
-            "cargo_hakari",
-            "cargo",
-            &["hakari", "--version"],
-        ),
-        ("build_and_cache", "sccache", "sccache", &["--version"]),
-        ("build_and_cache", "mold", "mold", &["--version"]),
-        ("build_and_cache", "lld", "ld.lld", &["--version"]),
-        ("fast_iteration", "blaze", "blaze", &["--version"]),
-        ("fast_iteration", "relax", "relax", &["--help"]),
-        ("fast_iteration", "bacon", "bacon", &["--version"]),
-        (
-            "fast_iteration",
-            "cargo_nextest",
-            "cargo",
-            &["nextest", "--version"],
-        ),
-        ("fast_iteration", "just", "just", &["--version"]),
-        (
-            "fast_iteration",
-            "rust_analyzer",
-            "rust-analyzer",
-            &["--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_deny",
-            "cargo",
-            &["deny", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_audit",
-            "cargo",
-            &["audit", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_machete",
-            "cargo",
-            &["machete", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_llvm_cov",
-            "cargo",
-            &["llvm-cov", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_mutants",
-            "cargo",
-            &["mutants", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_semver_checks",
-            "cargo",
-            &["semver-checks", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_careful",
-            "cargo",
-            &["careful", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_kani",
-            "cargo",
-            &["kani", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_geiger",
-            "cargo",
-            &["geiger", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_vet",
-            "cargo",
-            &["vet", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_miri",
-            "cargo",
-            &["miri", "--version"],
-        ),
-        (
-            "quality_and_security",
-            "cargo_anneal",
-            "cargo",
-            &["anneal", "--version"],
-        ),
-        ("porting", "rust_anything", "rust-anything", &["--version"]),
-        ("porting", "fast_anything", "fast-anything", &["--version"]),
-    ];
-
-    let results: Vec<(&str, &str, ToolStatus)> = std::thread::scope(|s| {
-        let handles: Vec<_> = probe_specs
-            .iter()
-            .map(|(group, name, cmd, args)| {
-                s.spawn(move || {
-                    (
-                        *group,
-                        *name,
-                        ToolStatus::from_probe(probe_command(cmd, args)),
-                    )
+    let (results, mbx_doctor_probe): (Vec<(&str, &str, ToolStatus)>, Option<_>) =
+        std::thread::scope(|s| {
+            let handles: Vec<_> = probes::PROBE_SPECS
+                .iter()
+                .map(|(group, name, cmd, args)| {
+                    s.spawn(move || {
+                        (
+                            *group,
+                            *name,
+                            ToolStatus::from_probe(probe_command(cmd, args)),
+                        )
+                    })
                 })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
+                .collect();
+            let mbx_handle = s.spawn(|| probe_mbx_doctor(&cwd));
+            let tool_results = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+            let mbx_probe = mbx_handle.join().ok().flatten();
+            (tool_results, mbx_probe)
+        });
 
     let mut core = Vec::new();
     let mut build_and_cache = Vec::new();
@@ -457,10 +379,22 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
         ("porting", porting),
     ];
 
-    let project = inspect_project(&cwd);
-    let mut blocking = Vec::new();
-    let mut degraded = Vec::new();
+    let mut project = inspect_project(&cwd);
+    let mbx_installed = tooling
+        .iter()
+        .find(|(g, _)| *g == "build_and_cache")
+        .and_then(|(_, list)| list.iter().find(|(n, _)| *n == "mbx"))
+        .is_some_and(|(_, s)| s.installed);
+    if mbx_installed && let Some(probe) = mbx_doctor_probe {
+        project
+            .mbx
+            .apply_doctor_probe(probe, &project.rustc_wrappers);
+        let unique_external = external_wrapper_names(&project.rustc_wrappers);
+        project.rustc_wrapper_conflict =
+            unique_external.len() > 1 || (project.mbx.active && !unique_external.is_empty());
+    }
 
+    let mut blocking = Vec::new();
     let rustc_ok = core
         .iter()
         .find(|(k, _)| *k == "rustc")
@@ -472,10 +406,12 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
     if !rustc_ok || !cargo_ok {
         blocking.push("Missing core Rust toolchain (rustc/cargo). Install via rustup.".to_owned());
     }
-    if project.rustc_wrapper_conflict {
+    let unique_external = external_wrapper_names(&project.rustc_wrappers);
+    if unique_external.len() > 1 {
         let joined: Vec<String> = project
             .rustc_wrappers
             .iter()
+            .filter(|w| !is_mbx_rustc_wrapper(&w.value))
             .map(|w| format!("{}={}", w.source, w.value))
             .collect();
         blocking.push(format!(
@@ -483,16 +419,31 @@ pub fn run_doctor(cwd_opt: Option<&Path>) -> DoctorReport {
             joined.join(", ")
         ));
     }
-
-    for (group, tools) in &tooling {
-        for (name, info) in tools {
-            if !info.installed {
-                degraded.push(format!("{group}.{name}"));
-            }
-        }
+    for conflict in &project.mbx.conflicts {
+        blocking.push(conflict.to_owned());
     }
 
+    let cache_mode = if project.mbx.active {
+        hints::CacheHintMode::MbxActive
+    } else {
+        hints::CacheHintMode::Default
+    };
+    let degraded = collect_degraded_tools(&tooling, cache_mode);
+
     let mut recommendations = Vec::new();
+    if mbx_installed {
+        if project.mbx.doctor_ok == Some(false) {
+            recommendations.push(
+                "mbx is installed, but 'mbx doctor' reported setup or cache issues; run 'mbx doctor' to inspect."
+                    .to_owned(),
+            );
+        } else if !project.mbx.active && unique_external.is_empty() {
+            recommendations.push(
+                "mbx is installed but not active for Cargo; run 'mbx setup' or enable mr_boxington = true in mise."
+                    .to_owned(),
+            );
+        }
+    }
     if project.is_rust_project {
         if !project.has_clippy_toml {
             recommendations
@@ -649,6 +600,7 @@ impl DoctorReport {
                 "rustc_wrapper_conflict",
                 JsonValue::Bool(self.project.rustc_wrapper_conflict),
             ),
+            ("mbx", self.project.mbx.to_json()),
         ]);
 
         JsonValue::from_pairs(vec![
@@ -701,6 +653,13 @@ impl DoctorReport {
             self.project.cwd.display(),
             self.project.is_rust_project
         ));
+        if self.project.mbx.active {
+            let mut detail = format!("mbx: active ({})", self.project.mbx.signals.join(", "));
+            if let Some(link) = &self.project.mbx.target_symlink {
+                detail.push_str(&format!("; ./target -> {link}"));
+            }
+            lines.push(detail);
+        }
         lines.push(String::new());
         lines.push("Core toolchain:".to_owned());
         for (name, info) in &self.core {
@@ -730,7 +689,12 @@ impl DoctorReport {
                 lines.push(format!("  * {r}"));
             }
         }
-        let missing_hints = hints::missing_hint_lines(&self.core, &self.tooling);
+        let cache_mode = if self.project.mbx.active {
+            hints::CacheHintMode::MbxActive
+        } else {
+            hints::CacheHintMode::Default
+        };
+        let missing_hints = hints::missing_hint_lines(&self.core, &self.tooling, cache_mode);
         if !missing_hints.is_empty() {
             lines.push(String::new());
             lines.push("Install hints (missing tools):".to_owned());
@@ -774,6 +738,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 }
 
 mod hints;
+mod probes;
 
 #[cfg(test)]
 mod version_tests;
@@ -791,5 +756,45 @@ mod tests {
             extract_rustc_wrappers(Some("[build]\nrustc-wrapper = \"kache\"\n")),
             vec!["kache"]
         );
+    }
+
+    #[test]
+    fn mbx_active_suppresses_superseded_build_cache_degraded_entries() {
+        let missing = ToolStatus {
+            installed: false,
+            version: None,
+        };
+        let present = ToolStatus {
+            installed: true,
+            version: Some("mbx 2.5.1".to_owned()),
+        };
+        let tooling = vec![
+            (
+                "build_and_cache",
+                vec![
+                    ("mbx", present),
+                    ("kache", missing.clone()),
+                    ("sccache", missing.clone()),
+                    ("cargo_steward", missing.clone()),
+                    ("cargo_gc", missing.clone()),
+                    ("lld", missing.clone()),
+                ],
+            ),
+            ("fast_iteration", vec![("bacon", missing)]),
+        ];
+
+        let default_degraded = collect_degraded_tools(&tooling, hints::CacheHintMode::Default);
+        assert!(default_degraded.contains(&"build_and_cache.kache".to_owned()));
+        assert!(default_degraded.contains(&"build_and_cache.sccache".to_owned()));
+        assert!(default_degraded.contains(&"build_and_cache.cargo_steward".to_owned()));
+        assert!(default_degraded.contains(&"build_and_cache.cargo_gc".to_owned()));
+
+        let mbx_degraded = collect_degraded_tools(&tooling, hints::CacheHintMode::MbxActive);
+        assert!(!mbx_degraded.contains(&"build_and_cache.kache".to_owned()));
+        assert!(!mbx_degraded.contains(&"build_and_cache.sccache".to_owned()));
+        assert!(!mbx_degraded.contains(&"build_and_cache.cargo_steward".to_owned()));
+        assert!(!mbx_degraded.contains(&"build_and_cache.cargo_gc".to_owned()));
+        assert!(mbx_degraded.contains(&"build_and_cache.lld".to_owned()));
+        assert!(mbx_degraded.contains(&"fast_iteration.bacon".to_owned()));
     }
 }

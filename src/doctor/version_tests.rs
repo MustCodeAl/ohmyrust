@@ -28,5 +28,10 @@ fn optional_tool_versions_keep_status_and_omit_probe_noise() {
         version_token("LLD 21.1.5 (compatible with GNU linkers)"),
         Some("21.1.5")
     );
+    assert_eq!(version_token("mbx 2.5.1"), Some("2.5.1"));
+    assert_eq!(
+        format_optional_tool("mbx", &ToolStatus::from_probe(Some("mbx 2.5.1".into()))),
+        "mbx=yes (2.5.1)"
+    );
     assert_eq!(version_token(&format!("tool {}.1", "9".repeat(70))), None);
 }

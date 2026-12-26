@@ -11,6 +11,9 @@ use crate::json::JsonValue;
 
 mod git_subtables;
 use git_subtables::pin_git_subtables;
+#[path = "fix/wrapper.rs"]
+mod wrapper;
+use wrapper::apply_wrapper_resolution;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinGitMode {
@@ -58,82 +61,6 @@ pub fn run_fix(cwd_opt: Option<&Path>, apply: ApplyMode) -> FixReport {
         pin_git: PinGitMode::Skip,
         fix_overflow_checks: OverflowChecksMode::Skip,
     })
-}
-
-fn apply_wrapper_resolution(cwd: &Path, wrapper: &str, apply: ApplyMode) -> FixStep {
-    let valid = ["kache", "sccache", "cargo-steward"];
-    if !valid.contains(&wrapper) {
-        return FixStep {
-            name: "resolve_wrapper".to_owned(),
-            status: "fail".to_owned(),
-            detail: format!("Invalid wrapper '{wrapper}'. Valid: {}", valid.join(", ")),
-        };
-    }
-    let config_path = cwd.join(".cargo").join("config.toml");
-    let existing = match fs::read_to_string(&config_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return FixStep {
-                name: "resolve_wrapper".to_owned(),
-                status: "fail".to_owned(),
-                detail: format!("Failed to read {}: {e}", config_path.display()),
-            };
-        }
-    };
-    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
-    let mut replaced = false;
-    for line in &mut lines {
-        let trimmed = line.trim_start();
-        if let Some(after) = trimmed.strip_prefix("rustc-wrapper")
-            && after.trim_start().starts_with('=')
-        {
-            *line = format!("rustc-wrapper = \"{wrapper}\"");
-            replaced = true;
-        }
-    }
-    if !replaced {
-        let entry = format!("rustc-wrapper = \"{wrapper}\"");
-        if let Some(build_idx) = lines.iter().position(|l| l.trim() == "[build]") {
-            lines.insert(build_idx + 1, entry);
-        } else {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push("[build]".to_owned());
-            lines.push(entry);
-        }
-    }
-    let updated = format!("{}\n", lines.join("\n"));
-    if apply == ApplyMode::Apply {
-        if let Some(parent) = config_path.parent()
-            && let Err(e) = fs::create_dir_all(parent)
-        {
-            return FixStep {
-                name: "resolve_wrapper".to_owned(),
-                status: "fail".to_owned(),
-                detail: e.to_string(),
-            };
-        }
-        if let Err(e) = atomic_write(&config_path, updated.as_bytes()) {
-            return FixStep {
-                name: "resolve_wrapper".to_owned(),
-                status: "fail".to_owned(),
-                detail: e.to_string(),
-            };
-        }
-        FixStep {
-            name: "resolve_wrapper".to_owned(),
-            status: "pass".to_owned(),
-            detail: format!("Set rustc-wrapper = \"{wrapper}\" in .cargo/config.toml."),
-        }
-    } else {
-        FixStep {
-            name: "resolve_wrapper".to_owned(),
-            status: "dry_run".to_owned(),
-            detail: format!("Would set rustc-wrapper = \"{wrapper}\" in .cargo/config.toml."),
-        }
-    }
 }
 
 fn is_safe_git_url(url: &str) -> bool {

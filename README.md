@@ -43,8 +43,8 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 
 | Failure Mode (Without `ohmyrust`) | Guardrail (With `ohmyrust`) |
 |---|---|
-| Stacking `kache`, `sccache`, and `cargo-steward` as `RUSTC_WRAPPER` | `ohmyrust doctor` detects wrapper conflicts upfront and exits `2` |
-| `./target` swells to tens of GB across autonomous agent commits | Enforces `cargo-gc` (single worktree) or `cargo-steward` (multi-worktree) |
+| Stacking `mbx`, `kache`, `sccache`, and `cargo-steward` as wrappers | `ohmyrust doctor` detects wrapper & `CARGO_TARGET_DIR` conflicts upfront and exits `2` |
+| `./target` swells to tens of GB across autonomous agent commits | Supports `mbx` (`mr-boxington`) managed symlinks, `cargo-gc` (single worktree), or `cargo-steward` (multi-worktree) |
 | `.unwrap()`, `bool` flags, silent `as` casts, `std::sync::Mutex` across `.await` | `ohmyrust init` scaffolds `BeautifulRust`-grade `clippy.toml` + `[lints]` + `deny.toml` |
 | Agent claims "tests pass" while skipping `fmt`, `clippy`, or missing tools | `ohmyrust gate` runs all gates and explicitly marks missing tools as `degraded` |
 | Blindly rewriting a whole app in Rust or guessing GUI/async crates | Routes to `fast-anything` / `rust-anything`, `crate-stack.md`, and `anomalyco/rune` |
@@ -57,7 +57,7 @@ AI coding agents can write Rust that compiles—yet still burn context and disk 
 
 | Layer | Tools &amp; Repos | Role | Reference |
 |---|---|---|---|
-| **1. Build Cache &amp; `./target` Hygiene** | [`kunobi-ninja/kache`](https://github.com/kunobi-ninja/kache) · [`0xdoublesharp/cargo-steward`](https://github.com/0xdoublesharp/cargo-steward) · [`leostera/cargo-gc`](https://github.com/leostera/cargo-gc) · [`Swatinem/rust-cache`](https://github.com/Swatinem/rust-cache) · `mold` / `lld` | Content-addressed caching, multi-worktree CoW warm starts, `./target` compaction, CI cache, fast linking | [`build-and-cache.md`](skills/ohmyrust/references/build-and-cache.md) |
+| **1. Build Cache &amp; `./target` Hygiene** | [`jdx/mr-boxington`](https://mr-boxington.jdx.dev) (`mbx`) · [`kunobi-ninja/kache`](https://github.com/kunobi-ninja/kache) · [`0xdoublesharp/cargo-steward`](https://github.com/0xdoublesharp/cargo-steward) · [`leostera/cargo-gc`](https://github.com/leostera/cargo-gc) · [`Swatinem/rust-cache`](https://github.com/Swatinem/rust-cache) · `mold` / `lld` | Shared cross-worktree caching &amp; managed `./target` symlinks, content-addressed caching, CoW warm starts, `./target` compaction, CI cache, fast linking | [`build-and-cache.md`](skills/ohmyrust/references/build-and-cache.md) |
 | **2. Fast Inner Loop &amp; Testing** | [`indexable-inc/blaze`](https://github.com/indexable-inc/blaze) (ex-`ra-jit`) · [`makepad/relax`](https://github.com/makepad/relax) · `rustc_codegen_cranelift` · `bacon` · `cargo-nextest` · `cargo-llvm-cov` · `cargo-mutants` · `cargo-hakari` | MIR/JIT incremental builds, live hot-patching, Cranelift dev codegen, isolated tests, coverage &amp; mutation feedback | [`fast-iteration.md`](skills/ohmyrust/references/fast-iteration.md) |
 | **3. Idiomatic Rust, Pitfalls &amp; Lints** | [`morganlinton/BeautifulRust`](https://github.com/morganlinton/BeautifulRust) · `cargo-deny` · `cargo-audit` · `cargo-machete` · `miri` | `max-fn-params-bools = 0`, no prod `.unwrap()`, `// SAFETY:` &amp; `reason = "..."`, `await_holding_lock = "deny"`, UB &amp; supply-chain checks | [`idiomatic-and-lints.md`](skills/ohmyrust/references/idiomatic-and-lints.md) · [`agent-pitfalls.md`](skills/ohmyrust/references/agent-pitfalls.md) |
 | **4. Porting to Rust** | [`EL4CTEO/fast-anything`](https://github.com/EL4CTEO/fast-anything) · [`erkamyaman/rust-anything`](https://github.com/erkamyaman/rust-anything) | Profile &amp; rewrite the slow 5% (`fast-anything`) or migrate modules piece-by-piece with recorded parity checks (`rust-anything`) | [`porting-to-rust.md`](skills/ohmyrust/references/porting-to-rust.md) |
@@ -131,7 +131,7 @@ Scaffolds `cli`, `lib`, `service`, `workspace`, `rune-gui`, `gpui`, `iced`, or `
 ohmyrust doctor --json --cwd /path/to/rust-project
 ```
 
-Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-careful`, `cargo-kani`, `cargo-geiger`, `cargo-vet`, `cargo-miri`, `cargo-anneal`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`) in parallel, `RUSTC_WRAPPER` conflicts, edition, and project config files.
+Checks `rustc`, `cargo`, `rustfmt`, `clippy`, installed ecosystem tools (`mbx`, `kache`, `cargo-gc`, `cargo-steward`, `cargo-hakari`, `blaze`, `relax`, `bacon`, `cargo-nextest`, `cargo-deny`, `cargo-audit`, `cargo-machete`, `cargo-llvm-cov`, `cargo-mutants`, `cargo-careful`, `cargo-kani`, `cargo-geiger`, `cargo-vet`, `cargo-miri`, `cargo-anneal`, `rust-analyzer`, `rust-anything`, `fast-anything`, `mold`, `lld`, `just`) in parallel, `mbx` (`mr-boxington`) shims/`mise` integration/managed `./target` symlinks, `RUSTC_WRAPPER` and `CARGO_TARGET_DIR` conflicts, edition, and project config files.
 
 The text report shows detected versions alongside the yes/no status for optional tools. The JSON report continues to include each tool’s `installed` and `version` fields.
 
@@ -156,6 +156,7 @@ ohmyrust audit --summary --json
 ohmyrust audit --list-rules --json
 ohmyrust waive PRINTLN_IN_LIB --reason "CLI-facing library helper" --file src/lib.rs --expires 2027-01-31
 ohmyrust fix --cwd /path/to/rust-project --apply --resolve-wrapper kache --pin-git
+ohmyrust fix --cwd /path/to/rust-project --apply --resolve-wrapper mbx
 ```
 
 Scans `.rs` files and `Cargo.toml` in milliseconds for `PROD_UNWRAP`, `PROD_PANIC_MACRO`, `UNDOCUMENTED_UNSAFE`, `MISSING_SAFETY_DOC`, `ALLOW_WITHOUT_REASON`, `DBG_OR_TODO`, `RAW_BOOL_PARAM`, `BOX_DYN_ERROR_API`, `BLOCKING_IN_ASYNC_FILE`, `SILENT_ERROR_DROP`, `CLONE_DENSITY`, `UNPINNED_GIT_DEP`, `TOKIO_FULL_IN_LIB`, `MUTEX_ACROSS_AWAIT`, `WILDCARD_DEP_VERSION`, `PRINTLN_IN_LIB`, `LARGE_FILE_LOC`, `TRANSMUTE_USAGE`, `HARDCODED_SECRET`, `UNBOUNDED_CHANNEL`, `OPENSSL_SYS_DEP`, `BROAD_ALLOW_SUPPRESSION`, `TRIVIAL_WAIVER_REASON`, `WEAK_SAFETY_COMMENT`, `OVERFLOW_CHECKS_DISABLED`, `PROCESS_EXIT_IN_LIB`, `WORKSPACE_MSRV_DRIFT`, `WORKSPACE_DEP_DUPLICATION`, and `HEAVY_DEFAULT_FEATURES` (exempting `#[cfg(test)]` and `tests/`, with waiver support in `.ohmyrust/project.json`), returning both a raw `0–100` `score` and a size-normalized `normalized_score` derived from production finding density (`density_per_kloc`, floored at 1 KLOC so small repos stay on the same scale while large workspaces do not bottom out at `0`). `--min-score` continues to gate against the raw `score` for backward compatibility. `--summary` replaces the per-finding human listing with a compact per-rule table (rule, severity, count, production count) sorted by count descending, then rule id; with `--json` it adds a `summary` array and otherwise leaves the JSON unchanged. Exit codes are unaffected, and `--summary` is ignored by the `github` and `sarif` formats.
@@ -176,7 +177,7 @@ Counts files and lines by language, detects FFI/WASM bridges (`pyo3`, `maturin`,
 ohmyrust clean --cwd /path/to/rust-project --apply --min-mb 500 --json
 ```
 
-Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`.
+Measures `./target` disk size and compacts stale build artifacts via `cargo-gc` or `cargo-steward`—while recognizing and preserving `mbx`-managed `./target` symlinks safely (recommending `mbx clean` / `mbx gc`).
 
 ### 7. `gate` &amp; `inspect` — Run the Verification Gate &amp; TCB Receipt
 
@@ -244,8 +245,8 @@ for the diagnosis format and details on reading the results.
 
 ## Hard Invariants
 
-1. **One `RUSTC_WRAPPER` only:** Never stack `kache`, `sccache`, and `cargo-steward` in the same Cargo config.
-2. **Bounded `./target`:** Wrap long agent build loops with `cargo gc` or `cargo steward`.
+1. **One build-cache / wrapper layer only:** Never stack `mbx` (`mr-boxington`), `kache`, `sccache`, and `cargo-steward` in the same Cargo setup (or manually share `CARGO_TARGET_DIR` under `mbx`).
+2. **Bounded `./target`:** Let `mbx` manage symlinked `./target` (`mbx clean` / `mbx gc`), or wrap long agent build loops with `cargo gc` / `cargo steward`.
 3. **No production panics:** `.unwrap()` / `.expect()` are allowed in `#[cfg(test)]` only.
 4. **Explicit `unsafe` &amp; suppressions:** Every `unsafe` block needs `// SAFETY:`; every `#[allow(...)]` needs `reason = "..."`.
 5. **Honest verification:** Missing tools are reported as `degraded`, never silently treated as passing.

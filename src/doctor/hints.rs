@@ -55,6 +55,9 @@ pub(super) fn install_hint_for_os(tool: &str, os: &str) -> Option<&'static str> 
             "windows" => Some("winget install LLVM.LLVM"),
             _ => Some("sudo apt install lld (or: pacman -S lld / dnf install lld)"),
         },
+        "mbx" => Some(
+            "cargo install mbx --locked && mbx setup (or: mise use -g --tool-option mr_boxington=true rust mr-boxington)",
+        ),
         "kache" => Some("cargo install kache"),
         "cargo_gc" => Some("cargo install cargo-gc"),
         "cargo_steward" => Some("cargo install cargo-steward"),
@@ -74,9 +77,16 @@ pub(super) fn install_hint_for_os(tool: &str, os: &str) -> Option<&'static str> 
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CacheHintMode {
+    Default,
+    MbxActive,
+}
+
 pub(super) fn missing_hint_lines(
     core: &[(&'static str, super::ToolStatus)],
     tooling: &[(&'static str, Vec<(&'static str, super::ToolStatus)>)],
+    cache_mode: CacheHintMode,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for (name, info) in core {
@@ -90,6 +100,8 @@ pub(super) fn missing_hint_lines(
         for (name, info) in tools {
             if !info.installed
                 && KEY_HINT_TOOLS.contains(name)
+                && !(cache_mode == CacheHintMode::MbxActive
+                    && crate::mbx::is_superseded_by_mbx(name))
                 && let Some(hint) = install_hint(name)
             {
                 lines.push(format!("  + {name}: {hint}"));
@@ -130,5 +142,32 @@ mod tests {
                 .expect("nextest")
                 .contains("cargo binstall cargo-nextest")
         );
+        assert!(
+            install_hint_for_os("mbx", "macos")
+                .expect("mbx")
+                .contains("cargo install mbx --locked")
+        );
+    }
+
+    #[test]
+    fn mbx_active_suppresses_conflicting_sccache_install_hint() {
+        use super::{CacheHintMode, missing_hint_lines};
+        use crate::doctor::ToolStatus;
+
+        let missing = ToolStatus {
+            installed: false,
+            version: None,
+        };
+        let tooling = vec![(
+            "build_and_cache",
+            vec![("sccache", missing.clone()), ("lld", missing)],
+        )];
+        let default_hints = missing_hint_lines(&[], &tooling, CacheHintMode::Default);
+        assert!(default_hints.iter().any(|l| l.contains("sccache")));
+        assert!(default_hints.iter().any(|l| l.contains("lld")));
+
+        let mbx_hints = missing_hint_lines(&[], &tooling, CacheHintMode::MbxActive);
+        assert!(!mbx_hints.iter().any(|l| l.contains("sccache")));
+        assert!(mbx_hints.iter().any(|l| l.contains("lld")));
     }
 }
